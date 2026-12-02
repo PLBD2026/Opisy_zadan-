@@ -1,0 +1,836 @@
+﻿======================================================================
+PRZEWODNIK 3 – zapytania SQL: SELECT, WHERE, GROUP BY, HAVING,
+               złączenia, UNION, podzapytania z IN
+Bazy danych · dr Mariusz Skrzypek · PostgreSQL 18
+======================================================================
+
+
+1. JAK KORZYSTAĆ Z PRZEWODNIKA
+----------------------------------------------------------------------
+
+Przewodnik pokazuje wszystkie konstrukcje potrzebne na laboratorium,
+ale na innym przykładzie: małej bazie kina (schemat kino). Każde
+zapytanie uruchomiono w PostgreSQL 18.4, a wyniki i komunikaty błędów
+skopiowano z rzeczywistego wykonania.
+
+Baza przykładowa:
+
+  gatunki   id_gatunku, nazwa
+  filmy     id_filmu, tytul, id_gatunku (może być NULL), rok, czas_min,
+            kraj
+  sale      id_sali, nazwa, liczba_miejsc
+  seanse    id_seansu, id_filmu, id_sali, data_seansu, godzina,
+            cena_biletu
+  widzowie  id_widza, imie, nazwisko, miasto, email (może być NULL)
+  bilety    id_biletu, id_seansu, id_widza, rodzaj, cena_zaplacona
+
+  gatunki 1 ──< filmy 1 ──< seanse >── 1 sale
+                            seanse 1 ──< bilety >── 1 widzowie
+
+Celowo są w niej „dziury”: film bez gatunku, gatunek bez filmów, film
+bez seansów, sala bez seansów, widz bez biletów. Na takich przypadkach
+widać różnice między rodzajami złączeń.
+
+Przed zapytaniami ustaw ścieżkę przeszukiwania na swój schemat:
+
+    SET search_path TO kino;          -- na laboratorium: sklep
+
+
+2. BUDOWA I KOLEJNOŚĆ WYKONANIA ZAPYTANIA
+----------------------------------------------------------------------
+
+Klauzule zapisujesz zawsze w tej kolejności:
+
+    SELECT   kolumny, wyrażenia, funkcje
+    FROM     tabele i złączenia
+    WHERE    warunek na pojedyncze wiersze
+    GROUP BY kolumny grupujące
+    HAVING   warunek na grupy
+    ORDER BY sortowanie
+    LIMIT    liczba wierszy
+
+Baza wykonuje je jednak w innej kolejności (logicznie):
+
+    1. FROM / JOIN   – skąd dane, jak połączyć tabele
+    2. WHERE         – które wiersze zostawić
+    3. GROUP BY      – jak pogrupować pozostałe wiersze
+    4. HAVING        – które grupy zostawić
+    5. SELECT        – co wyliczyć i wyświetlić
+    6. ORDER BY      – w jakiej kolejności
+    7. LIMIT         – ile wierszy pokazać
+
+Z tej kolejności wynikają typowe ograniczenia: w WHERE nie można użyć
+funkcji agregującej (grupy jeszcze nie istnieją) ani aliasu kolumny
+z SELECT (SELECT wykonuje się później). W ORDER BY alias już działa.
+
+
+3. PROSTE ZAPYTANIA WYBIERAJĄCE
+----------------------------------------------------------------------
+
+3.1. Wszystkie kolumny – gwiazdka
+
+    SELECT * FROM gatunki;
+
+     id_gatunku |  nazwa
+    ------------+----------
+              1 | Dramat
+              2 | Komedia
+              3 | Animacja
+              4 | Thriller
+              5 | Dokument
+
+  * oznacza wszystkie kolumny w kolejności z definicji tabeli. Wygodne
+  do podglądu danych; w docelowych zapytaniach lepiej wymieniać kolumny.
+
+
+3.2. Wybrane kolumny, aliasy i wyrażenia
+
+    SELECT tytul      AS film,
+           czas_min   AS minuty,
+           czas_min / 60.0 AS godziny
+    FROM   filmy;
+
+              film          | minuty |      godziny
+    ------------------------+--------+--------------------
+     Cisza nad jeziorem     |    118 | 1.9666666666666667
+     Szalony weekend        |     96 | 1.6000000000000000
+     ...
+
+  AS nadaje nazwę kolumnie wyniku. Alias ze spacją lub wielkimi
+  literami wymaga cudzysłowu: AS "Czas trwania".
+  Uwaga: czas_min / 60 (dwie liczby całkowite) daje dzielenie
+  całkowite – 118 / 60 = 1. Stąd 60.0.
+
+
+3.3. Łączenie tekstów – operator ||
+
+    SELECT imie || ' ' || nazwisko AS widz, miasto
+    FROM   widzowie;
+
+       widz    | miasto
+    -----------+---------
+     Ewa Kot   | Lublin
+     Adam Bury | Lublin
+     Ola Sowa  | Świdnik
+     ...
+
+
+3.4. Usuwanie powtórzeń – DISTINCT
+
+    SELECT DISTINCT miasto FROM widzowie ORDER BY miasto;
+
+     miasto
+    ---------
+     Lublin
+     Puławy
+     Świdnik
+
+  DISTINCT dotyczy całego wiersza wyniku, nie pierwszej kolumny:
+  SELECT DISTINCT miasto, nazwisko usuwa tylko powtórzone PARY.
+
+
+3.5. Sortowanie – ORDER BY
+
+    SELECT tytul, rok, czas_min
+    FROM   filmy
+    ORDER  BY rok DESC, tytul;           -- najpierw rok malejąco, potem tytuł
+
+             tytul          | rok  | czas_min
+    ------------------------+------+----------
+     Festiwal krótkich form | 2026 |       90
+     Nocny kurier           | 2026 |      127
+     Szalony weekend        | 2026 |       96
+     Cisza nad jeziorem     | 2025 |      118
+     Leśna drużyna          | 2025 |       84
+     Miasto z papieru       | 2024 |      105
+
+  ASC – rosnąco (domyślnie), DESC – malejąco. Bez ORDER BY kolejność
+  wierszy NIE jest określona i może się zmieniać.
+
+
+3.6. Ograniczenie liczby wierszy – LIMIT
+
+    SELECT tytul, czas_min FROM filmy
+    ORDER  BY czas_min DESC
+    LIMIT  3;                            -- trzy najdłuższe filmy
+
+           tytul        | czas_min
+    --------------------+----------
+     Nocny kurier       |      127
+     Cisza nad jeziorem |      118
+     Miasto z papieru   |      105
+
+
+4. FILTROWANIE WIERSZY – WHERE
+----------------------------------------------------------------------
+
+4.1. Operatory
+
+  Operator           Przykład                          Znaczenie
+  -----------------  --------------------------------  --------------------------
+  =  <>  <  >        rok >= 2026                       porównanie
+  <=  >=
+  AND, OR, NOT       kraj = 'Polska' AND czas_min < 100 koniunkcja, alternatywa
+  BETWEEN a AND b    czas_min BETWEEN 90 AND 110       przedział domknięty
+  IN (lista)         kraj IN ('Francja', 'Niemcy')     jedna z wartości
+  LIKE               tytul LIKE 'S%'                   wzorzec, wielkość liter
+                                                       ma znaczenie
+  ILIKE              tytul ILIKE '%miasto%'            wzorzec bez względu na
+                                                       wielkość liter
+  IS NULL            email IS NULL                     brak wartości
+  IS NOT NULL        email IS NOT NULL                 wartość podana
+
+  Wzorce LIKE: % – dowolny ciąg znaków (także pusty), _ – dokładnie
+  jeden znak. 'S%' – zaczyna się na S, '%a' – kończy na a,
+  '%kot%' – zawiera „kot”.
+
+  Teksty i daty zapisujesz w apostrofach: 'Polska', DATE '2026-12-06'.
+  Cudzysłów "..." oznacza NAZWĘ kolumny, nie tekst (patrz rozdział 11).
+
+
+4.2. Kilka warunków
+
+    SELECT tytul, kraj, czas_min
+    FROM   filmy
+    WHERE  kraj = 'Polska' AND czas_min < 100;
+
+             tytul          |  kraj  | czas_min
+    ------------------------+--------+----------
+     Szalony weekend        | Polska |       96
+     Festiwal krótkich form | Polska |       90
+
+
+4.3. Nawiasy – AND ma pierwszeństwo przed OR
+
+    -- intencja: polskie LUB czeskie filmy z 2026 r.
+    SELECT tytul, kraj, rok FROM filmy
+    WHERE  kraj = 'Polska' OR kraj = 'Czechy' AND rok = 2026;
+
+             tytul          |  kraj  | rok
+    ------------------------+--------+------
+     Cisza nad jeziorem     | Polska | 2025      <- błąd: film z 2025 r.
+     Szalony weekend        | Polska | 2026
+     Festiwal krótkich form | Polska | 2026
+
+  Baza czyta to jako: kraj = 'Polska' OR (kraj = 'Czechy' AND rok = 2026).
+  Poprawnie:
+
+    SELECT tytul, kraj, rok FROM filmy
+    WHERE  (kraj = 'Polska' OR kraj = 'Czechy') AND rok = 2026;
+
+             tytul          |  kraj  | rok
+    ------------------------+--------+------
+     Szalony weekend        | Polska | 2026
+     Festiwal krótkich form | Polska | 2026
+
+  Równoważnie i krócej: WHERE kraj IN ('Polska', 'Czechy') AND rok = 2026
+
+
+4.4. Przedział, lista wartości, wzorzec
+
+    SELECT tytul, czas_min FROM filmy WHERE czas_min BETWEEN 90 AND 110;
+    SELECT tytul, kraj     FROM filmy WHERE kraj IN ('Francja', 'Niemcy');
+    SELECT tytul           FROM filmy WHERE tytul ILIKE '%miasto%';
+
+      tytul
+    ------------------
+     Miasto z papieru          <- znalezione mimo wielkiej litery M
+
+
+4.5. Wartość NULL
+
+    SELECT imie, nazwisko FROM widzowie WHERE email IS NULL;
+
+     imie | nazwisko
+    ------+----------
+     Adam | Bury
+     Iga  | Wilk
+
+    SELECT imie, nazwisko FROM widzowie WHERE email = NULL;
+
+     imie | nazwisko
+    ------+----------
+    (0 rows)
+
+  NULL oznacza „wartość nieznana”. Każde porównanie z NULL (=, <>, <, >)
+  daje wynik NULL, a nie prawdę – wiersz nie przechodzi przez WHERE.
+  Do sprawdzania braku wartości służą wyłącznie IS NULL i IS NOT NULL.
+
+
+4.6. Daty i godziny
+
+    SELECT id_seansu, data_seansu, godzina
+    FROM   seanse
+    WHERE  data_seansu = DATE '2026-12-06';
+
+    -- przedział dat i warunek na godzinę
+    SELECT id_seansu, data_seansu
+    FROM   seanse
+    WHERE  data_seansu BETWEEN DATE '2026-12-05' AND DATE '2026-12-06'
+      AND  godzina >= TIME '18:00';
+
+  Przydatne funkcje:
+    extract(year  FROM data)    rok jako liczba
+    extract(month FROM data)    miesiąc 1–12
+    extract(day   FROM data)    dzień miesiąca
+    current_date                dzisiejsza data
+
+  Cały miesiąc najprościej opisać przedziałem:
+    data BETWEEN DATE '2026-12-01' AND DATE '2026-12-31'
+  albo:
+    data >= DATE '2026-12-01' AND data < DATE '2027-01-01'
+
+
+5. FUNKCJE AGREGUJĄCE
+----------------------------------------------------------------------
+
+Funkcja agregująca zamienia wiele wierszy w jedną wartość.
+
+  Funkcja             Wynik
+  ------------------  ----------------------------------------------
+  count(*)            liczba wierszy
+  count(kolumna)      liczba wierszy, w których kolumna NIE jest NULL
+  count(DISTINCT k)   liczba różnych wartości (bez NULL)
+  sum(k)              suma
+  avg(k)              średnia
+  min(k), max(k)      najmniejsza i największa wartość
+  round(x, 2)         zaokrąglenie do 2 miejsc (zwykła funkcja)
+
+    SELECT count(*)               AS widzow,
+           count(email)           AS z_emailem,
+           count(DISTINCT miasto) AS miast
+    FROM   widzowie;
+
+     widzow | z_emailem | miast
+    --------+-----------+-------
+          6 |         4 |     3
+
+    SELECT sum(cena_zaplacona)           AS przychod,
+           round(avg(cena_zaplacona), 2) AS srednia,
+           min(cena_zaplacona), max(cena_zaplacona)
+    FROM   bilety;
+
+     przychod | srednia |  min  |  max
+    ----------+---------+-------+-------
+       244.00 |   22.18 | 14.00 | 28.00
+
+  Wszystkie funkcje agregujące poza count(*) pomijają wartości NULL.
+
+
+6. GRUPOWANIE – GROUP BY
+----------------------------------------------------------------------
+
+GROUP BY dzieli wiersze na grupy o tej samej wartości kolumny,
+a funkcje agregujące liczą wynik osobno dla każdej grupy.
+
+    SELECT rodzaj,
+           count(*)            AS biletow,
+           sum(cena_zaplacona) AS przychod
+    FROM   bilety
+    GROUP  BY rodzaj;
+
+      rodzaj  | biletow | przychod
+    ----------+---------+----------
+     normalny |       7 |   180.00
+     ulgowy   |       4 |    64.00
+
+    SELECT miasto, count(*) AS widzow
+    FROM   widzowie
+    GROUP  BY miasto
+    ORDER  BY widzow DESC, miasto;
+
+     miasto  | widzow
+    ---------+--------
+     Lublin  |      4
+     Puławy  |      1
+     Świdnik |      1
+
+Grupowanie według wyrażenia – to samo wyrażenie w SELECT i GROUP BY:
+
+    SELECT extract(day FROM data_seansu) AS dzien, count(*) AS seansow
+    FROM   seanse
+    GROUP  BY extract(day FROM data_seansu)
+    ORDER  BY dzien;
+
+     dzien | seansow
+    -------+---------
+         5 |       2
+         6 |       2
+         7 |       2
+
+ZASADA: każda kolumna w SELECT musi być w GROUP BY albo wewnątrz
+funkcji agregującej. Inaczej baza nie wie, którą wartość pokazać:
+
+    SELECT miasto, imie, count(*) FROM widzowie GROUP BY miasto;
+
+    ERROR:  column "widzowie.imie" must appear in the GROUP BY clause
+            or be used in an aggregate function
+
+  Wiersze z wartością NULL w kolumnie grupującej trafiają do jednej,
+  wspólnej grupy – w wyniku widać ją jako pustą komórkę.
+
+
+7. WARUNKI NA GRUPACH – HAVING
+----------------------------------------------------------------------
+
+WHERE filtruje wiersze PRZED grupowaniem, HAVING filtruje grupy PO
+grupowaniu – dlatego tylko w HAVING można użyć funkcji agregującej.
+
+    -- seanse, na które sprzedano co najmniej 3 bilety
+    SELECT id_seansu, count(*) AS sprzedane
+    FROM   bilety
+    GROUP  BY id_seansu
+    HAVING count(*) >= 3
+    ORDER  BY id_seansu;
+
+     id_seansu | sprzedane
+    -----------+-----------
+             1 |         3
+             3 |         3
+
+    -- widzowie, którzy na bilety NORMALNE wydali ponad 50 zł
+    SELECT id_widza, sum(cena_zaplacona) AS wydal
+    FROM   bilety
+    WHERE  rodzaj = 'normalny'              -- warunek na wiersz
+    GROUP  BY id_widza
+    HAVING sum(cena_zaplacona) > 50;        -- warunek na grupę
+
+     id_widza | wydal
+    ----------+-------
+            1 | 80.00
+            4 | 80.00
+
+    -- błąd: funkcja agregująca w WHERE
+    SELECT id_widza, count(*) FROM bilety WHERE count(*) > 2 GROUP BY id_widza;
+
+    ERROR:  aggregate functions are not allowed in WHERE
+
+
+8. ŁĄCZENIE TABEL WARUNKIEM W WHERE
+----------------------------------------------------------------------
+
+Starszy zapis złączenia: tabele po przecinku w FROM, warunek łączący
+w WHERE. Aliasy tabel (f, g) skracają zapis.
+
+    SELECT f.tytul, g.nazwa AS gatunek
+    FROM   filmy f, gatunki g
+    WHERE  f.id_gatunku = g.id_gatunku;
+
+           tytul        | gatunek
+    --------------------+----------
+     Cisza nad jeziorem | Dramat
+     Szalony weekend    | Komedia
+     Leśna drużyna      | Animacja
+     Nocny kurier       | Thriller
+     Miasto z papieru   | Dramat
+
+Bez warunku łączącego powstaje iloczyn kartezjański – każdy wiersz
+pierwszej tabeli z każdym wierszem drugiej:
+
+    SELECT count(*) FROM filmy f, gatunki g;
+
+     count
+    -------
+        30                  -- 6 filmów × 5 gatunków
+
+    SELECT f.tytul, g.nazwa FROM filmy f, gatunki g ORDER BY 1, 2 LIMIT 4;
+
+           tytul        |  nazwa
+    --------------------+----------
+     Cisza nad jeziorem | Animacja     <- bezsensowne pary
+     Cisza nad jeziorem | Dokument
+     Cisza nad jeziorem | Dramat
+     Cisza nad jeziorem | Komedia
+
+  Przy n tabelach potrzeba co najmniej n − 1 warunków łączących.
+
+
+9. ZŁĄCZENIE WEWNĘTRZNE – INNER JOIN
+----------------------------------------------------------------------
+
+Zapis zalecany: warunek łączący w ON, oddzielony od warunków
+filtrujących w WHERE. Słowo INNER można pominąć (JOIN = INNER JOIN).
+
+    SELECT f.tytul, g.nazwa AS gatunek
+    FROM   filmy f
+    JOIN   gatunki g ON g.id_gatunku = f.id_gatunku
+    ORDER  BY f.tytul;
+
+  INNER JOIN zwraca tylko pary, które się dopasowały. W wyniku brak
+  filmu „Festiwal krótkich form” (id_gatunku = NULL) i gatunku
+  „Dokument” (żaden film go nie ma).
+
+USING – gdy kolumna łącząca ma w obu tabelach tę samą nazwę:
+
+    SELECT tytul, data_seansu, godzina
+    FROM   filmy JOIN seanse USING (id_filmu)
+    ORDER  BY data_seansu, godzina;
+
+Trzy tabele – kolejne JOIN, każdy z własnym warunkiem:
+
+    SELECT s.data_seansu, s.godzina, f.tytul, sa.nazwa AS sala
+    FROM   seanse s
+    JOIN   filmy  f  ON f.id_filmu = s.id_filmu
+    JOIN   sale   sa ON sa.id_sali = s.id_sali
+    ORDER  BY s.data_seansu, s.godzina;
+
+     data_seansu | godzina  |       tytul        |   sala
+    -------------+----------+--------------------+-----------
+     2026-12-05  | 18:00:00 | Cisza nad jeziorem | Sala Duża
+     2026-12-05  | 20:30:00 | Szalony weekend    | Sala Mała
+     2026-12-06  | 12:00:00 | Leśna drużyna      | Sala Duża
+     ...
+
+Złączenie z grupowaniem – przychód z każdego filmu:
+
+    SELECT f.tytul,
+           count(b.id_biletu)    AS biletow,
+           sum(b.cena_zaplacona) AS przychod
+    FROM   filmy f
+    JOIN   seanse s ON s.id_filmu  = f.id_filmu
+    JOIN   bilety b ON b.id_seansu = s.id_seansu
+    GROUP  BY f.tytul
+    ORDER  BY przychod DESC;
+
+           tytul        | biletow | przychod
+    --------------------+---------+----------
+     Cisza nad jeziorem |       4 |    99.00
+     Nocny kurier       |       2 |    56.00
+     Leśna drużyna      |       3 |    48.00
+     Szalony weekend    |       2 |    41.00
+
+Gdy ta sama nazwa kolumny występuje w dwóch tabelach, trzeba wskazać
+tabelę (alias):
+
+    SELECT id_filmu, tytul FROM filmy JOIN seanse ON seanse.id_filmu = filmy.id_filmu;
+
+    ERROR:  column reference "id_filmu" is ambiguous
+
+    -- poprawnie: SELECT f.id_filmu, f.tytul FROM filmy f JOIN seanse s ON ...
+
+
+10. ZŁĄCZENIA ZEWNĘTRZNE – LEFT, RIGHT, FULL JOIN
+----------------------------------------------------------------------
+
+10.1. LEFT JOIN – wszystkie wiersze z lewej tabeli
+
+LEFT JOIN zwraca każdy wiersz tabeli po lewej stronie słowa JOIN.
+Gdy nie ma dopasowania, kolumny prawej tabeli mają wartość NULL.
+
+    SELECT f.tytul, s.id_seansu, s.data_seansu
+    FROM   filmy f
+    LEFT   JOIN seanse s ON s.id_filmu = f.id_filmu
+    ORDER  BY f.tytul;
+
+             tytul          | id_seansu | data_seansu
+    ------------------------+-----------+-------------
+     Cisza nad jeziorem     |         1 | 2026-12-05
+     Cisza nad jeziorem     |         5 | 2026-12-07
+     Festiwal krótkich form |           |              <- film bez seansów
+     Leśna drużyna          |         3 | 2026-12-06
+     ...
+
+
+10.2. Wyszukiwanie „braków” – LEFT JOIN + IS NULL
+
+    -- filmy, które nie mają żadnego seansu
+    SELECT f.tytul
+    FROM   filmy f
+    LEFT   JOIN seanse s ON s.id_filmu = f.id_filmu
+    WHERE  s.id_seansu IS NULL;
+
+             tytul
+    ------------------------
+     Festiwal krótkich form
+
+  Warunek IS NULL sprawdzaj na kolumnie, która w prawej tabeli nigdy
+  nie jest pusta – najlepiej na kluczu głównym.
+
+
+10.3. Liczenie z LEFT JOIN – count(*) a count(kolumna)
+
+    SELECT w.imie, w.nazwisko,
+           count(*)           AS zle,
+           count(b.id_biletu) AS dobrze
+    FROM   widzowie w
+    LEFT   JOIN bilety b ON b.id_widza = w.id_widza
+    GROUP  BY w.id_widza, w.imie, w.nazwisko
+    ORDER  BY w.id_widza;
+
+     imie  | nazwisko | zle | dobrze
+    -------+----------+-----+--------
+     Ewa   | Kot      |   3 |      3
+     Adam  | Bury     |   2 |      2
+     ...
+     Piotr | Żak      |   1 |      0      <- widz bez biletów
+
+  Widz bez biletów ma w wyniku złączenia jeden wiersz z wartościami
+  NULL. count(*) liczy ten wiersz, count(b.id_biletu) pomija NULL.
+
+
+10.4. Warunek w ON a warunek w WHERE
+
+    -- ulgowe bilety na każdy seans, także seanse z zerem
+    SELECT s.id_seansu, s.data_seansu, count(b.id_biletu) AS sprzedane
+    FROM   seanse s
+    LEFT   JOIN bilety b ON b.id_seansu = s.id_seansu
+                        AND b.rodzaj = 'ulgowy'          -- w ON
+    GROUP  BY s.id_seansu, s.data_seansu
+    ORDER  BY s.id_seansu;                                -- 6 wierszy, w tym zera
+
+    -- ten sam warunek w WHERE
+    ...
+    LEFT   JOIN bilety b ON b.id_seansu = s.id_seansu
+    WHERE  b.rodzaj = 'ulgowy'                            -- w WHERE
+    ...                                                   -- tylko 3 wiersze
+
+  Warunek w WHERE odrzuca wiersze z NULL dodane przez LEFT JOIN – złączenie
+  zewnętrzne zamienia się w praktyce w wewnętrzne. Warunek dotyczący
+  prawej tabeli, który ma zachować „puste” wiersze, wpisuj do ON.
+
+
+10.5. RIGHT JOIN – wszystkie wiersze z prawej tabeli
+
+RIGHT JOIN działa jak LEFT JOIN z zamienionymi stronami. Oba zapytania
+dają ten sam wynik:
+
+    SELECT sa.nazwa, count(s.id_seansu) AS seansow
+    FROM   seanse s
+    RIGHT  JOIN sale sa ON sa.id_sali = s.id_sali
+    GROUP  BY sa.nazwa
+    ORDER  BY seansow DESC;
+
+    SELECT sa.nazwa, count(s.id_seansu) AS seansow
+    FROM   sale sa
+    LEFT   JOIN seanse s ON s.id_sali = sa.id_sali
+    GROUP  BY sa.nazwa
+    ORDER  BY seansow DESC;
+
+       nazwa   | seansow
+    -----------+---------
+     Sala Mała |       3
+     Sala Duża |       3
+     Sala VIP  |       0
+
+
+10.6. FULL JOIN – wiersze bez dopasowania z obu stron
+
+    SELECT f.tytul, g.nazwa
+    FROM   filmy f
+    FULL   JOIN gatunki g ON g.id_gatunku = f.id_gatunku
+    WHERE  f.id_filmu IS NULL OR g.id_gatunku IS NULL;
+
+             tytul          |  nazwa
+    ------------------------+----------
+     Festiwal krótkich form |              <- film bez gatunku
+                            | Dokument     <- gatunek bez filmów
+
+  Podsumowanie (A JOIN B):
+    INNER JOIN – tylko dopasowane pary
+    LEFT JOIN  – wszystko z A, z B tylko dopasowane (reszta NULL)
+    RIGHT JOIN – wszystko z B, z A tylko dopasowane (reszta NULL)
+    FULL JOIN  – wszystko z A i z B
+
+
+11. ŁĄCZENIE WYNIKÓW – UNION
+----------------------------------------------------------------------
+
+UNION dokleja wynik jednego zapytania pod wynik drugiego. Zasady:
+  - oba zapytania muszą mieć tyle samo kolumn,
+  - odpowiadające sobie kolumny muszą mieć zgodne typy,
+  - nazwy kolumn wyniku pochodzą z pierwszego zapytania,
+  - ORDER BY piszesz raz, na końcu – sortuje cały wynik.
+
+UNION usuwa powtórzenia, UNION ALL zostawia wszystkie wiersze (i jest
+szybsze, bo nie musi szukać duplikatów).
+
+    SELECT miasto FROM widzowie
+    UNION
+    SELECT kraj FROM filmy
+    ORDER  BY 1;                       -- 7 wierszy, bez powtórzeń
+
+     miasto
+    ---------
+     Czechy
+     Francja
+     Lublin
+     Niemcy
+     Polska
+     Puławy
+     Świdnik
+
+    -- to samo z UNION ALL: 12 wierszy (6 widzów + 6 filmów)
+
+Kolumna ze stałą wartością – oznaczenie, skąd pochodzi wiersz:
+
+    SELECT imie || ' ' || nazwisko AS nazwa, 'widz' AS typ
+    FROM   widzowie WHERE miasto = 'Świdnik'
+    UNION ALL
+    SELECT nazwa, 'sala'
+    FROM   sale WHERE liczba_miejsc < 100
+    ORDER  BY typ, nazwa;
+
+       nazwa   | typ
+    -----------+------
+     Sala Mała | sala
+     Sala VIP  | sala
+     Ola Sowa  | widz
+
+    SELECT tytul, rok FROM filmy UNION SELECT nazwa FROM gatunki;
+
+    ERROR:  each UNION query must have the same number of columns
+
+
+12. ZAPYTANIA ZAGNIEŻDŻONE Z IN
+----------------------------------------------------------------------
+
+Podzapytanie w nawiasie wykonuje się jako pierwsze i zwraca listę
+wartości. Zapytanie zewnętrzne sprawdza, czy wartość jest na liście.
+Podzapytanie w IN musi zwracać dokładnie jedną kolumnę.
+
+    -- widzowie, którzy kupili choć jeden bilet ulgowy
+    SELECT imie, nazwisko
+    FROM   widzowie
+    WHERE  id_widza IN (SELECT id_widza
+                        FROM   bilety
+                        WHERE  rodzaj = 'ulgowy');
+
+     imie | nazwisko
+    ------+----------
+     Adam | Bury
+     Ola  | Sowa
+     Iga  | Wilk
+
+  Każdy widz pojawia się raz, nawet jeśli kupił kilka biletów ulgowych.
+  Przy JOIN trzeba by użyć DISTINCT.
+
+Podzapytania można zagnieżdżać wielopoziomowo:
+
+    -- filmy wyświetlane w Sali Małej
+    SELECT tytul
+    FROM   filmy
+    WHERE  id_filmu IN (SELECT id_filmu
+                        FROM   seanse
+                        WHERE  id_sali IN (SELECT id_sali
+                                           FROM   sale
+                                           WHERE  nazwa = 'Sala Mała'));
+
+           tytul
+    --------------------
+     Cisza nad jeziorem
+     Miasto z papieru
+     Szalony weekend
+
+NOT IN – wartość spoza listy:
+
+    -- widzowie bez żadnego biletu
+    SELECT imie, nazwisko
+    FROM   widzowie
+    WHERE  id_widza NOT IN (SELECT id_widza FROM bilety);
+
+     imie  | nazwisko
+    -------+----------
+     Piotr | Żak
+
+PUŁAPKA: NOT IN i wartości NULL
+
+    -- gatunki bez filmów – oczekujemy: Dokument
+    SELECT nazwa FROM gatunki
+    WHERE  id_gatunku NOT IN (SELECT id_gatunku FROM filmy);
+
+     nazwa
+    -------
+    (0 rows)
+
+  Podzapytanie zwraca także NULL (film bez gatunku). Warunek
+  5 NOT IN (1, 2, 3, 4, 1, NULL) oznacza 5 <> 1 AND ... AND 5 <> NULL,
+  a porównanie z NULL daje NULL – cały warunek nigdy nie jest prawdziwy.
+  Rozwiązanie: wykluczyć NULL w podzapytaniu.
+
+    SELECT nazwa FROM gatunki
+    WHERE  id_gatunku NOT IN (SELECT id_gatunku FROM filmy
+                              WHERE  id_gatunku IS NOT NULL);
+
+      nazwa
+    ----------
+     Dokument
+
+  Podobnie wiersz z NULL w kolumnie zewnętrznej nigdy nie spełni
+  warunku IN ani NOT IN – film bez gatunku nie pojawi się ani wśród
+  filmów „z dramatu”, ani „spoza dramatu”.
+
+
+13. NAJCZĘSTSZE BŁĘDY
+----------------------------------------------------------------------
+
+  Komunikat                                Przyczyna / rozwiązanie
+  ---------------------------------------  --------------------------------------
+  column "tytu" does not exist             literówka w nazwie kolumny; PostgreSQL
+  HINT: Perhaps you meant ... "tytul"      podpowiada poprawną nazwę
+
+  column "Polska" does not exist           tekst w cudzysłowie "..." zamiast
+  (przy WHERE kraj = "Polska")             w apostrofach '...'
+
+  column reference "id_filmu" is           kolumna o tej nazwie jest w dwóch
+  ambiguous                                tabelach – dodaj alias: f.id_filmu
+
+  column "x" must appear in the GROUP BY   kolumna w SELECT nie jest ani
+  clause or be used in an aggregate        w GROUP BY, ani w funkcji agregującej
+  function
+
+  aggregate functions are not allowed      warunek z count/sum/avg przenieś
+  in WHERE                                 do HAVING
+
+  each UNION query must have the same      różna liczba kolumn w zapytaniach
+  number of columns                        łączonych przez UNION
+
+  relation "filmy" does not exist          brak schematu w search_path – wykonaj
+                                           SET search_path TO ...
+
+  Zapytanie z polskimi znakami         psql na Windows używa kodowania
+  (np. 'Zamość') zwraca 0 wierszy,     WIN1250, a skrypt jest w UTF-8 –
+  znaki w wyniku są zniekształcone     na początku skryptu dodaj
+                                       SET client_encoding TO 'UTF8';
+
+  Wynik ma podejrzanie dużo wierszy        brak warunku łączącego – iloczyn
+                                           kartezjański (rozdział 8)
+
+  Brakuje wierszy z NULL / zer             INNER JOIN zamiast LEFT JOIN,
+                                           warunek prawej tabeli w WHERE
+                                           zamiast w ON, count(*) zamiast
+                                           count(kolumna), NOT IN z NULL
+
+
+14. ŚCIĄGA
+----------------------------------------------------------------------
+
+  Wszystkie kolumny          SELECT * FROM t
+  Wybrane kolumny, alias     SELECT a AS x, b * 2 AS y FROM t
+  Bez powtórzeń              SELECT DISTINCT a FROM t
+  Sortowanie                 ORDER BY a DESC, b
+  Pierwsze n wierszy         ORDER BY ... LIMIT n
+  Filtr                      WHERE a > 10 AND (b = 'x' OR b = 'y')
+  Przedział, lista           WHERE a BETWEEN 1 AND 5   |   WHERE b IN ('x','y')
+  Wzorzec                    WHERE b LIKE 'K%'   |   WHERE b ILIKE '%usb%'
+  Brak wartości              WHERE b IS NULL   |   WHERE b IS NOT NULL
+  Agregaty                   count(*), count(a), count(DISTINCT a),
+                             sum(a), avg(a), min(a), max(a)
+  Grupowanie                 SELECT a, count(*) FROM t GROUP BY a
+  Warunek na grupy           ... GROUP BY a HAVING count(*) > 5
+  Złączenie w WHERE          FROM t1 x, t2 y WHERE x.k = y.k
+  Złączenie wewnętrzne       FROM t1 x JOIN t2 y ON y.k = x.k
+  Wszystko z lewej           FROM t1 x LEFT JOIN t2 y ON y.k = x.k
+  Brak dopasowania           ... LEFT JOIN t2 y ON ... WHERE y.k IS NULL
+  Wszystko z prawej          FROM t1 x RIGHT JOIN t2 y ON y.k = x.k
+  Suma wyników               SELECT ... UNION [ALL] SELECT ... ORDER BY 1
+  Podzapytanie               WHERE a IN (SELECT a FROM t2 WHERE ...)
+  Wykluczenie                WHERE a NOT IN (SELECT a FROM t2 WHERE a IS NOT NULL)
+
+
+DOKUMENTACJA (PostgreSQL 18)
+----------------------------------------------------------------------
+  SELECT:                https://www.postgresql.org/docs/18/sql-select.html
+  Zapytania (rozdz. 7):  https://www.postgresql.org/docs/18/queries.html
+  Funkcje agregujące:    https://www.postgresql.org/docs/18/functions-aggregate.html
+  Wzorce LIKE:           https://www.postgresql.org/docs/18/functions-matching.html
+  Podzapytania:          https://www.postgresql.org/docs/18/functions-subquery.html

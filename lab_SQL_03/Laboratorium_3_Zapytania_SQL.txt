@@ -1,0 +1,332 @@
+﻿======================================================================
+LABORATORIUM 3 – Zapytania SQL: SELECT, WHERE, GROUP BY, HAVING,
+                 złączenia, UNION, podzapytania z IN
+Bazy danych · dr Mariusz Skrzypek · PostgreSQL 18
+======================================================================
+
+
+1. INFORMACJE OGÓLNE
+----------------------------------------------------------------------
+
+Na tym laboratorium budujesz zapytania SQL do bazy sklepu internetowego:
+od najprostszych, wybierających wszystkie dane z tabeli, po zapytania
+łączące kilka tabel, grupujące dane i korzystające z podzapytań.
+
+  Przedmiot ........... Bazy danych – laboratorium
+  Środowisko .......... PostgreSQL 18, psql lub Query Tool w pgAdmin
+  Materiał pomocniczy . Przewodnik 3 – zapytania SQL
+  Pliki startowe ...... SQL_3_tworzenie_i_import.sql + pliki CSV
+                        albo SQL_3_dane_INSERT.sql (wersja dla pgAdmin)
+
+EFEKT PRACY
+  Jeden plik skryptu o nazwie:
+
+      SQL_3_<numer_albumu>.sql        np. SQL_3_123456.sql
+
+  zawierający zapytania realizujące wszystkie zadania z rozdziału 4.
+
+ZASADY PRZYGOTOWANIA SKRYPTU
+  - Na początku pliku umieść komentarz z imieniem, nazwiskiem i numerem
+    albumu, a pod nim dwa polecenia:
+        SET client_encoding TO 'UTF8';
+        SET search_path TO sklep;
+    Pierwsze zapewnia poprawne polskie znaki w warunkach (np. 'Zamość')
+    także w psql na Windows. Plik zapisz w kodowaniu UTF-8.
+  - Przed każdym zapytaniem umieść komentarz z numerem zadania:
+        -- Zadanie 7
+  - Każde zapytanie kończ średnikiem.
+  - Jeśli zadania nie udało się wykonać, zostaw komentarz z numerem
+    i wpisz pod nim: -- brak rozwiązania
+  - Cały skrypt musi się wykonać bez błędów na świeżo zaimportowanych
+    danych.
+  - Używaj aliasów tabel (np. produkty p) w zapytaniach z kilkoma
+    tabelami i czytelnych nazw kolumn wynikowych (AS).
+  - Nie modyfikuj danych – na tym laboratorium używasz tylko SELECT.
+
+
+2. PRZYGOTOWANIE BAZY
+----------------------------------------------------------------------
+
+Dane do zadań znajdują się w nowym schemacie sklep. Nie korzystasz
+z tabel z poprzednich laboratoriów.
+
+Sposób 1 – psql i pliki CSV
+  1. Rozpakuj archiwum do jednego katalogu (skrypt i 6 plików CSV).
+  2. Połącz się w psql ze swoją bazą s<numer_albumu>.
+  3. Przejdź do katalogu z plikami, np.:
+        \cd C:/Users/student/lab3
+  4. Uruchom skrypt:
+        \i SQL_3_tworzenie_i_import.sql
+
+Sposób 2 – pgAdmin
+  Otwórz plik SQL_3_dane_INSERT.sql w Query Tool swojej bazy i wykonaj
+  go w całości (F5).
+
+Po imporcie skrypt wyświetla liczby wierszy. Muszą wynosić:
+
+  kategorie 12 · dostawcy 10 · produkty 116 · klienci 300
+  zamowienia 1000 · pozycje_zamowienia 2064
+
+Skrypt importu możesz uruchamiać wielokrotnie – za każdym razem
+odtwarza schemat sklep od zera.
+
+
+3. STRUKTURA BAZY „SKLEP INTERNETOWY”
+----------------------------------------------------------------------
+
+  kategorie            id_kategorii (PK), nazwa
+
+  dostawcy             id_dostawcy (PK), nazwa, miasto, wojewodztwo,
+                       email, telefon
+
+  produkty             id_produktu (PK), nazwa, id_kategorii (FK),
+                       id_dostawcy (FK), cena, stan_magazynowy,
+                       data_wprowadzenia
+
+  klienci              id_klienta (PK), imie, nazwisko, email, telefon,
+                       miasto, wojewodztwo, typ_klienta, data_rejestracji
+                       typ_klienta: indywidualny, firma
+
+  zamowienia           id_zamowienia (PK), id_klienta (FK),
+                       data_zamowienia, status, sposob_platnosci,
+                       koszt_dostawy
+                       status: nowe, opłacone, wysłane, dostarczone,
+                               anulowane
+                       sposob_platnosci: karta, BLIK, przelew,
+                                         za pobraniem
+
+  pozycje_zamowienia   id_zamowienia (PK, FK), id_produktu (PK, FK),
+                       ilosc, cena_jednostkowa
+
+Związki między tabelami:
+
+  kategorie 1 ──< produkty >── 1 dostawcy
+  klienci   1 ──< zamowienia 1 ──< pozycje_zamowienia >── 1 produkty
+
+  ──<  oznacza związek jeden do wielu (strzałka po stronie „wielu”)
+
+Wartość pozycji zamówienia to ilosc * cena_jednostkowa. Cena
+jednostkowa w pozycji to cena z dnia sprzedaży i może się różnić od
+bieżącej ceny w tabeli produkty.
+
+Kolumny email i telefon (klienci, dostawcy) oraz id_kategorii
+(produkty) mogą zawierać wartości NULL.
+
+
+4. ZADANIA
+----------------------------------------------------------------------
+
+CZĘŚĆ A. PROSTE ZAPYTANIA WYBIERAJĄCE
+
+Zadanie 1.  Wyświetl wszystkie dane z tabeli kategorie.
+
+Zadanie 2.  Wyświetl wszystkie dane z tabeli dostawcy.
+
+Zadanie 3.  Wyświetl imię, nazwisko i miasto wszystkich klientów.
+
+Zadanie 4.  Wyświetl nazwę, cenę i stan magazynowy produktów. Kolumny
+            wyniku nazwij: produkt, cena_brutto, sztuk.
+
+Zadanie 5.  Wyświetl nazwę i cenę produktów, od najdroższego do
+            najtańszego.
+
+Zadanie 6.  Wyświetl listę miast, z których pochodzą klienci – każde
+            miasto tylko raz, w kolejności alfabetycznej.
+
+Zadanie 7.  Dla każdego produktu wyświetl nazwę, cenę, stan magazynowy
+            i wartość towaru w magazynie (cena razy liczba sztuk) jako
+            kolumnę wartosc_magazynu. Posortuj od największej wartości.
+
+
+CZĘŚĆ B. FILTROWANIE WIERSZY – WHERE
+
+Zadanie 8.  Wyświetl imię, nazwisko i e-mail klientów z Lublina,
+            posortowanych według nazwiska i imienia.
+
+Zadanie 9.  Wyświetl produkty droższe niż 2000 zł.
+
+Zadanie 10. Wyświetl produkty w cenie od 100 do 300 zł (włącznie),
+            od najtańszego.
+
+Zadanie 11. Wyświetl klientów z województwa lubelskiego, którzy są
+            firmami.
+
+Zadanie 12. Wyświetl zamówienia z listopada 2026 r. (od 1 listopada)
+            o statusie dostarczone, opłacone kartą albo BLIK-iem.
+            Zastanów się, jak zapisać warunek na sposób płatności bez
+            używania operatora OR.
+
+Zadanie 13. Wyświetl produkty, których nazwa zawiera tekst „USB”,
+            bez względu na wielkość liter.
+
+Zadanie 14. Wyświetl klientów, których nazwisko zaczyna się na literę K.
+
+Zadanie 15. Wyświetl klientów, którzy nie podali adresu e-mail.
+            Zastanów się, dlaczego warunek email = NULL nie zwraca
+            żadnego wiersza.
+
+Zadanie 16. Wyświetl numer, datę i status zamówień złożonych
+            w październiku 2026 r., w kolejności dat.
+
+Zadanie 17. Wyświetl produkty, których w magazynie jest mniej niż
+            5 sztuk.
+
+Zadanie 18. Wyświetl klientów z Lublina lub Zamościa, którzy
+            zarejestrowali się w 2026 r. i podali numer telefonu.
+            Zastanów się, gdzie w tym warunku potrzebne są nawiasy
+            i co się stanie bez nich.
+
+
+CZĘŚĆ C. FUNKCJE AGREGUJĄCE I GROUP BY
+
+Zadanie 19. Jednym zapytaniem policz: wszystkich klientów, klientów
+            z adresem e-mail i klientów z numerem telefonu.
+            Zastanów się, skąd biorą się różnice między wynikami.
+
+Zadanie 20. Wyświetl najniższą, najwyższą i średnią cenę produktu.
+            Średnią zaokrąglij do 2 miejsc po przecinku.
+
+Zadanie 21. Policz klientów w każdym mieście. Posortuj od miasta
+            z największą liczbą klientów.
+
+Zadanie 22. Policz zamówienia o każdym statusie.
+
+Zadanie 23. Dla każdego sposobu płatności wyświetl liczbę zamówień
+            i sumę kosztów dostawy.
+
+Zadanie 24. Dla każdej kategorii (wystarczy id_kategorii) wyświetl
+            liczbę produktów i średnią cenę. Zastanów się, co oznacza
+            wiersz z pustą wartością id_kategorii.
+
+Zadanie 25. Policz zamówienia złożone w każdym miesiącu 2026 r.
+            Wynik: numer miesiąca i liczba zamówień, w kolejności
+            miesięcy.
+
+
+CZĘŚĆ D. WARUNKI NA GRUPACH – HAVING
+
+Zadanie 26. Wyświetl miasta, z których pochodzi co najmniej
+            10 klientów, wraz z liczbą klientów.
+
+Zadanie 27. Wyświetl identyfikatory klientów, którzy złożyli więcej
+            niż 6 zamówień, wraz z liczbą zamówień.
+
+Zadanie 28. Wyświetl zamówienia, których wartość (suma wartości
+            pozycji) przekracza 10 000 zł. Wynik: numer zamówienia
+            i jego wartość, od najwyższej.
+
+Zadanie 29. Uwzględniając tylko produkty dostępne w magazynie (stan
+            większy od zera), wyświetl kategorie (id_kategorii),
+            w których średnia cena produktu przekracza 1000 zł.
+            Zastanów się, który warunek należy umieścić w WHERE,
+            a który w HAVING, i dlaczego.
+
+
+CZĘŚĆ E. ŁĄCZENIE TABEL WARUNKIEM W WHERE
+
+Zadanie 30. Wyświetl nazwę produktu, nazwę jego kategorii i cenę.
+            Tabele połącz warunkiem w klauzuli WHERE (bez słowa JOIN).
+
+Zadanie 31. Wyświetl numer i datę zamówień z października 2026 r.
+            oraz imię, nazwisko i miasto klienta, który je złożył.
+            Tabele połącz warunkiem w klauzuli WHERE.
+
+
+CZĘŚĆ F. ZŁĄCZENIE WEWNĘTRZNE – INNER JOIN
+
+Zadanie 32. Zapisz zapytanie z zadania 30 przy użyciu JOIN … ON.
+            Porównaj liczbę wierszy wyniku z liczbą produktów w tabeli.
+            Zastanów się, których produktów brakuje i dlaczego.
+
+Zadanie 33. Wyświetl nazwę produktu, nazwę kategorii, nazwę dostawcy
+            i miasto dostawcy (złączenie trzech tabel).
+
+Zadanie 34. Wyświetl pozycje zamówienia nr 2: nazwę produktu, ilość,
+            cenę jednostkową i wartość pozycji.
+
+Zadanie 35. Wyświetl łączną wartość sprzedaży w każdej kategorii
+            (nazwa kategorii), z pominięciem zamówień anulowanych.
+            Posortuj od kategorii o największej sprzedaży.
+
+Zadanie 36. Wyświetl 10 klientów, którzy wydali najwięcej (bez
+            zamówień anulowanych): imię, nazwisko, miasto i łączną
+            kwotę. Zastanów się, dlaczego warto grupować także po
+            id_klienta, a nie tylko po imieniu i nazwisku.
+
+Zadanie 37. Wyświetl imię i nazwisko klientów z Lublina, którzy
+            kupili co najmniej jeden produkt z kategorii Laptopy.
+            Każdy klient ma się pojawić tylko raz.
+
+
+CZĘŚĆ G. ZŁĄCZENIE ZEWNĘTRZNE LEWOSTRONNE – LEFT JOIN
+
+Zadanie 38. Wyświetl wszystkich klientów z liczbą złożonych przez nich
+            zamówień – także tych, którzy nie złożyli żadnego (liczba 0).
+            Zastanów się, dlaczego count(*) dałby tu błędny wynik.
+
+Zadanie 39. Wyświetl klientów, którzy nie złożyli żadnego zamówienia
+            (użyj LEFT JOIN).
+
+Zadanie 40. Wyświetl produkty, które nigdy nie zostały zamówione
+            (użyj LEFT JOIN).
+
+Zadanie 41. Wyświetl wszystkich dostawców z liczbą dostarczanych przez
+            nich produktów – także tych, którzy nie mają produktów.
+
+
+CZĘŚĆ H. ZŁĄCZENIE ZEWNĘTRZNE PRAWOSTRONNE – RIGHT JOIN
+
+Zadanie 42. Wyświetl wszystkie kategorie z liczbą produktów –
+            także kategorie bez produktów. W klauzuli FROM podaj
+            najpierw tabelę produkty i użyj RIGHT JOIN.
+            Zastanów się, jak zapisać to samo zapytanie z LEFT JOIN.
+
+Zadanie 43. Wyświetl kategorie, do których nie przypisano żadnego
+            produktu (użyj RIGHT JOIN).
+
+
+CZĘŚĆ I. ŁĄCZENIE WYNIKÓW – UNION
+
+Zadanie 44. Przygotuj jedną listę kontaktów e-mail: klientów z Lublina
+            (imię i nazwisko jako jedna kolumna) oraz dostawców (nazwa).
+            Wynik: kontakt, email, rodzaj (tekst klient lub dostawca).
+            Pomiń osoby i firmy bez adresu e-mail.
+
+Zadanie 45. Wyświetl listę miast, w których mieszkają klienci lub mają
+            siedzibę dostawcy – każde miasto raz. Następnie wykonaj to
+            samo zapytanie z UNION ALL. Zastanów się, skąd bierze się
+            różnica w liczbie wierszy.
+
+Zadanie 46. Wyświetl jedną listę produktów bardzo tanich (poniżej
+            50 zł) i bardzo drogich (powyżej 5000 zł) z dodatkową
+            kolumną grupa_cenowa o wartości tani albo drogi.
+            Posortuj według ceny.
+
+
+CZĘŚĆ J. ZAPYTANIA ZAGNIEŻDŻONE Z IN
+
+Zadanie 47. Wyświetl klientów, którzy złożyli co najmniej jedno
+            zamówienie płatne za pobraniem. Użyj podzapytania z IN
+            (bez JOIN).
+
+Zadanie 48. Wyświetl produkty dostarczane przez dostawców z województwa
+            mazowieckiego. Użyj podzapytania z IN.
+
+Zadanie 49. Wyświetl klientów, którzy w 2026 r. nie złożyli żadnego
+            zamówienia. Użyj NOT IN. Zastanów się, co by się stało,
+            gdyby podzapytanie zwróciło choć jedną wartość NULL.
+
+Zadanie 50. Wyświetl produkty, które znalazły się w co najmniej jednym
+            zamówieniu anulowanym. Użyj dwóch zagnieżdżonych podzapytań
+            z IN (bez JOIN).
+
+
+5. ODDANIE PRACY
+----------------------------------------------------------------------
+
+Oddajesz jeden plik SQL_3_<numer_albumu>.sql. Przed oddaniem sprawdź,
+czy skrypt wykonuje się w całości bez błędów:
+
+  1. odtwórz dane skryptem importu,
+  2. w psql uruchom swój skrypt:   \i SQL_3_<numer_albumu>.sql
+  3. przejrzyj wyniki – każde zadanie powinno zwrócić sensowne dane.
