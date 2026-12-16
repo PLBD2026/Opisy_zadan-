@@ -1,0 +1,744 @@
+﻿======================================================================
+PRZEWODNIK 4 – funkcje okna, widoki, role, uprawnienia, eksport CSV
+Bazy danych · dr Mariusz Skrzypek · PostgreSQL 18
+======================================================================
+
+
+1. JAK KORZYSTAĆ Z PRZEWODNIKA
+----------------------------------------------------------------------
+
+Przewodnik pokazuje wszystkie konstrukcje potrzebne na laboratorium na
+przykładzie małej bazy kina (schemat kino, ta sama co w przewodniku 3):
+
+  gatunki   id_gatunku, nazwa
+  filmy     id_filmu, tytul, id_gatunku, rok, czas_min, kraj
+  sale      id_sali, nazwa, liczba_miejsc
+  seanse    id_seansu, id_filmu, id_sali, data_seansu, godzina,
+            cena_biletu
+  widzowie  id_widza, imie, nazwisko, miasto, email
+  bilety    id_biletu, id_seansu, id_widza, rodzaj, cena_zaplacona
+
+Wszystkie polecenia uruchomiono w PostgreSQL 18.4 z konta zwykłego
+użytkownika z uprawnieniem CREATEROLE (bez uprawnień superużytkownika),
+czyli w takich warunkach jak na laboratorium. Wyniki i komunikaty
+błędów skopiowano z rzeczywistego wykonania.
+
+W przykładach rola nazywa się r_kino_raport, a użytkownik u_kino_jan.
+Na laboratorium używasz nazw z numerem albumu.
+
+
+2. FUNKCJE OKNA – ZASADA DZIAŁANIA
+----------------------------------------------------------------------
+
+Funkcja okna liczy wartość na podstawie grupy wierszy („okna”), ale –
+inaczej niż GROUP BY – NIE skleja wierszy. Każdy wiersz zostaje
+w wyniku i dostaje dodatkową kolumnę.
+
+    funkcja() OVER (PARTITION BY kolumny ORDER BY kolumny)
+
+  PARTITION BY  dzieli wiersze na niezależne okna (np. osobno każda
+                kategoria); bez niego oknem jest cały wynik
+  ORDER BY      kolejność wierszy w oknie – potrzebna do rankingów,
+                sum narastających, lag/lead
+
+Funkcje okna liczą się po WHERE, GROUP BY i HAVING, a przed ORDER BY
+całego zapytania. Mogą więc działać na wynikach agregatów, ale nie
+można ich użyć w WHERE:
+
+    SELECT ... FROM bilety WHERE count(*) OVER () > 1;
+
+    ERROR:  window functions are not allowed in WHERE
+
+
+3. RANKINGI W PARTYCJACH
+----------------------------------------------------------------------
+
+3.1. Ranking w każdej grupie osobno
+
+    -- widzowie według wydatków, osobno w każdym mieście
+    SELECT w.miasto,
+           w.imie || ' ' || w.nazwisko AS widz,
+           sum(b.cena_zaplacona)       AS wydal,
+           rank() OVER (PARTITION BY w.miasto
+                        ORDER BY sum(b.cena_zaplacona) DESC) AS miejsce
+    FROM   widzowie w
+    JOIN   bilety b ON b.id_widza = w.id_widza
+    GROUP  BY w.miasto, w.id_widza, w.imie, w.nazwisko
+    ORDER  BY w.miasto, miejsce;
+
+     miasto  |   widz    | wydal | miejsce
+    ---------+-----------+-------+---------
+     Lublin  | Jan Lis   | 80.00 |       1
+     Lublin  | Ewa Kot   | 80.00 |       1
+     Lublin  | Adam Bury | 39.00 |       3
+     Puławy  | Iga Wilk  | 14.00 |       1
+     Świdnik | Ola Sowa  | 31.00 |       1
+
+  Numeracja zaczyna się od 1 w każdym mieście. Zwróć uwagę na
+  sum(...) wewnątrz OVER – funkcja okna działa tu na wyniku GROUP BY.
+
+
+3.2. row_number, rank, dense_rank – różnica przy remisach
+
+    SELECT cena_zaplacona,
+           row_number() OVER (ORDER BY cena_zaplacona DESC) AS row_number,
+           rank()       OVER (ORDER BY cena_zaplacona DESC) AS rank,
+           dense_rank() OVER (ORDER BY cena_zaplacona DESC) AS dense_rank
+    FROM   bilety
+    WHERE  id_seansu IN (1, 3, 4)
+    ORDER  BY 1 DESC;
+
+     cena_zaplacona | row_number | rank | dense_rank
+    ----------------+------------+------+------------
+              28.00 |          1 |    1 |          1
+              28.00 |          2 |    1 |          1
+              28.00 |          3 |    1 |          1
+              28.00 |          4 |    1 |          1
+              20.00 |          5 |    5 |          2
+              19.00 |          6 |    6 |          3
+              14.00 |          7 |    7 |          4
+              14.00 |          8 |    7 |          4
+
+  row_number   zawsze kolejne numery; przy remisie kolejność przypadkowa,
+               chyba że ORDER BY zawiera kolumnę unikalną
+  rank         remis = to samo miejsce, potem luka (1, 1, 1, 1, 5)
+  dense_rank   remis = to samo miejsce, bez luki (1, 1, 1, 1, 2)
+
+
+3.3. Pierwszy (najlepszy) wiersz w każdej grupie
+
+Wyniku funkcji okna nie można filtrować w tym samym zapytaniu – trzeba
+opakować zapytanie w podzapytanie i filtrować na zewnątrz:
+
+    -- najdłuższy film w każdym gatunku
+    SELECT gatunek, tytul, czas_min
+    FROM  (SELECT g.nazwa AS gatunek, f.tytul, f.czas_min,
+                  row_number() OVER (PARTITION BY g.nazwa
+                                     ORDER BY f.czas_min DESC) AS nr
+           FROM   filmy f
+           JOIN   gatunki g ON g.id_gatunku = f.id_gatunku) t
+    WHERE  nr = 1
+    ORDER  BY gatunek;
+
+     gatunek  |       tytul        | czas_min
+    ----------+--------------------+----------
+     Animacja | Leśna drużyna      |       84
+     Dramat   | Cisza nad jeziorem |      118
+     Komedia  | Szalony weekend    |       96
+     Thriller | Nocny kurier       |      127
+
+  WHERE nr <= 3 da trzy pierwsze wiersze z każdej grupy.
+
+
+4. AGREGATY JAKO FUNKCJE OKNA
+----------------------------------------------------------------------
+
+4.1. Udział w całości
+
+    SELECT f.tytul,
+           sum(b.cena_zaplacona) AS przychod,
+           round(100.0 * sum(b.cena_zaplacona)
+                       / sum(sum(b.cena_zaplacona)) OVER (), 1) AS udzial_proc
+    FROM   filmy f
+    JOIN   seanse s ON s.id_filmu  = f.id_filmu
+    JOIN   bilety b ON b.id_seansu = s.id_seansu
+    GROUP  BY f.tytul
+    ORDER  BY przychod DESC;
+
+           tytul        | przychod | udzial_proc
+    --------------------+----------+-------------
+     Cisza nad jeziorem |    99.00 |        40.6
+     Nocny kurier       |    56.00 |        23.0
+     Leśna drużyna      |    48.00 |        19.7
+     Szalony weekend    |    41.00 |        16.8
+
+  sum(sum(...)) OVER () – wewnętrzne sum to agregat z GROUP BY
+  (przychód filmu), zewnętrzne sum ... OVER () sumuje te wartości
+  w całym wyniku. Z PARTITION BY x udział liczy się w obrębie grupy x.
+  Alternatywa: najpierw policzyć sumy w podzapytaniu, a funkcję okna
+  zastosować w zapytaniu zewnętrznym – bywa czytelniejsza.
+
+
+4.2. Porównanie ze średnią bez sklejania wierszy
+
+    SELECT tytul, czas_min,
+           round(avg(czas_min) OVER (), 1)            AS sredni_czas,
+           czas_min - round(avg(czas_min) OVER (), 1) AS roznica
+    FROM   filmy
+    ORDER  BY roznica DESC;
+
+             tytul          | czas_min | sredni_czas | roznica
+    ------------------------+----------+-------------+---------
+     Nocny kurier           |      127 |       103.3 |    23.7
+     Cisza nad jeziorem     |      118 |       103.3 |    14.7
+     ...
+     Leśna drużyna          |       84 |       103.3 |   -19.3
+
+
+4.3. Suma narastająca i poprzednia wartość – ORDER BY w OVER, lag
+
+    SELECT data_seansu,
+           sum(b.cena_zaplacona)                               AS przychod_dnia,
+           sum(sum(b.cena_zaplacona)) OVER (ORDER BY data_seansu) AS narastajaco,
+           lag(sum(b.cena_zaplacona)) OVER (ORDER BY data_seansu) AS poprzedni_dzien
+    FROM   seanse s
+    JOIN   bilety b ON b.id_seansu = s.id_seansu
+    GROUP  BY data_seansu
+    ORDER  BY data_seansu;
+
+     data_seansu | przychod_dnia | narastajaco | poprzedni_dzien
+    -------------+---------------+-------------+-----------------
+     2026-12-05  |        116.00 |      116.00 |
+     2026-12-06  |        104.00 |      220.00 |          116.00
+     2026-12-07  |         24.00 |      244.00 |          104.00
+
+  sum(...) OVER (ORDER BY x)  sumuje od pierwszego wiersza do bieżącego
+  sum(...) OVER (PARTITION BY rok ORDER BY x)  – narastająco od nowa
+                              w każdym roku
+  lag(x)   wartość z poprzedniego wiersza (pierwszy wiersz: NULL)
+  lead(x)  wartość z następnego wiersza
+  lag(x, 2) – sprzed dwóch wierszy; lag(x, 1, 0) – 0 zamiast NULL
+
+
+4.4. Podział na równe grupy – ntile
+
+    SELECT tytul, czas_min, ntile(3) OVER (ORDER BY czas_min) AS grupa
+    FROM   filmy
+    ORDER  BY czas_min;
+
+             tytul          | czas_min | grupa
+    ------------------------+----------+-------
+     Leśna drużyna          |       84 |     1
+     Festiwal krótkich form |       90 |     1
+     Szalony weekend        |       96 |     2
+     Miasto z papieru       |      105 |     2
+     Cisza nad jeziorem     |      118 |     3
+     Nocny kurier           |      127 |     3
+
+  ntile(4) dzieli wiersze na kwartyle. ORDER BY ... DESC odwraca
+  kolejność – grupa 1 to wtedy wartości największe.
+
+
+5. CIĄG DAT – generate_series
+----------------------------------------------------------------------
+
+Raport „dzień po dniu” lub „miesiąc po miesiącu” powinien zawierać także
+okresy bez danych. GROUP BY ich nie wytworzy – trzeba wygenerować pełną
+listę okresów i dołączyć do niej dane złączeniem LEFT JOIN.
+
+    SELECT d::date AS dzien
+    FROM   generate_series(DATE '2026-12-04', DATE '2026-12-08',
+                           INTERVAL '1 day') AS d;
+
+    -- liczba seansów każdego dnia, także dni bez seansów
+    SELECT to_char(d, 'YYYY-MM-DD') AS dzien, count(s.id_seansu) AS seansow
+    FROM   generate_series(DATE '2026-12-04', DATE '2026-12-08',
+                           INTERVAL '1 day') AS d
+    LEFT   JOIN seanse s ON s.data_seansu = d::date
+    GROUP  BY d
+    ORDER  BY d;
+
+       dzien    | seansow
+    ------------+---------
+     2026-12-04 |       0
+     2026-12-05 |       2
+     2026-12-06 |       2
+     2026-12-07 |       2
+     2026-12-08 |       0
+
+  Ciąg miesięcy: generate_series(DATE '2025-01-01', DATE '2025-12-01',
+  INTERVAL '1 month'), a miesiąc jako tekst: to_char(m, 'YYYY-MM').
+  Przy łączeniu porównuj miesiąc z miesiącem, np.
+  to_char(data_zamowienia, 'YYYY-MM') = to_char(m, 'YYYY-MM').
+
+
+6. SCHEMAT I WIDOKI
+----------------------------------------------------------------------
+
+6.1. Tworzenie
+
+Widok to zapisane zapytanie, które można odpytywać jak tabelę. Nie
+przechowuje danych – przy każdym odczycie wykonuje się od nowa.
+
+    CREATE SCHEMA statystyki;
+
+    CREATE VIEW statystyki.v_repertuar AS
+    SELECT s.data_seansu, s.godzina, f.tytul,
+           COALESCE(g.nazwa, 'brak gatunku') AS gatunek,
+           sa.nazwa AS sala, s.cena_biletu
+    FROM   kino.seanse s
+    JOIN   kino.filmy f       ON f.id_filmu   = s.id_filmu
+    LEFT   JOIN kino.gatunki g ON g.id_gatunku = f.id_gatunku
+    JOIN   kino.sale sa       ON sa.id_sali   = s.id_sali;
+
+    CREATE VIEW statystyki.v_oblozenie AS
+    SELECT s.id_seansu, f.tytul, sa.liczba_miejsc,
+           count(b.id_biletu) AS sprzedane,
+           round(100.0 * count(b.id_biletu) / sa.liczba_miejsc, 1) AS oblozenie_proc
+    FROM   kino.seanse s
+    JOIN   kino.filmy f  ON f.id_filmu = s.id_filmu
+    JOIN   kino.sale  sa ON sa.id_sali = s.id_sali
+    LEFT   JOIN kino.bilety b ON b.id_seansu = s.id_seansu
+    GROUP  BY s.id_seansu, f.tytul, sa.liczba_miejsc;
+
+    SELECT * FROM statystyki.v_oblozenie ORDER BY id_seansu;
+
+     id_seansu |       tytul        | liczba_miejsc | sprzedane | oblozenie_proc
+    -----------+--------------------+---------------+-----------+----------------
+             1 | Cisza nad jeziorem |           220 |         3 |            1.4
+             2 | Szalony weekend    |            80 |         2 |            2.5
+             ...
+             6 | Miasto z papieru   |            80 |         0 |            0.0
+
+  Zasady:
+  - W widoku w innym schemacie niż tabele podawaj nazwy kwalifikowane
+    (kino.seanse) – widok nie zależy wtedy od search_path.
+  - Kolumny wyliczane muszą mieć nazwy (AS), bo stają się kolumnami
+    widoku.
+  - Widok może zawierać złączenia, GROUP BY, funkcje okna, podzapytania.
+  - Widok udostępniany innym osobom pokazuje tylko potrzebne kolumny.
+    Dane osobowe (imiona, nazwiska, e-maile) zostają w tabelach
+    źródłowych – to jeden z głównych powodów stosowania widoków.
+
+
+6.2. Przeglądanie i zmiana widoków
+
+    \dv statystyki.*                   -- lista widoków
+    \d+ statystyki.v_oblozenie         -- kolumny i definicja
+
+                 List of relations
+       Schema   |    Name     | Type |  Owner
+    ------------+-------------+------+---------
+     statystyki | v_oblozenie | view | s123456
+     statystyki | v_repertuar | view | s123456
+
+    SELECT pg_get_viewdef('statystyki.v_oblozenie', true);   -- treść SQL widoku
+
+  Zmiana definicji: CREATE OR REPLACE VIEW. Wolno dodać kolumny na
+  końcu, ale nie wolno usuwać ani zmieniać istniejących:
+
+    CREATE OR REPLACE VIEW statystyki.v_repertuar AS
+    SELECT s.data_seansu, s.godzina, f.tytul FROM kino.seanse s JOIN kino.filmy f ...;
+
+    ERROR:  cannot drop columns from view
+
+  W takim przypadku: DROP VIEW statystyki.v_repertuar; i CREATE VIEW
+  od nowa. DROP SCHEMA statystyki CASCADE usuwa schemat razem ze
+  wszystkimi widokami (i nadanymi do nich uprawnieniami).
+
+
+7. ROLE I UŻYTKOWNICY
+----------------------------------------------------------------------
+
+W PostgreSQL użytkownik i grupa to ten sam obiekt – ROLA. Różni je
+atrybut LOGIN. Dobra praktyka: uprawnienia nadaje się roli-grupie
+(bez LOGIN), a użytkowników przypisuje do grupy.
+
+    CREATE ROLE r_kino_raport NOLOGIN;                       -- grupa
+    CREATE ROLE u_kino_jan LOGIN PASSWORD 'Raport#2026';     -- użytkownik
+    GRANT r_kino_raport TO u_kino_jan;                       -- przypisanie
+
+  CREATE USER nazwa PASSWORD '...' to skrót CREATE ROLE ... LOGIN.
+
+    \du *kino*
+
+            List of roles
+       Role name   |  Attributes
+    ---------------+--------------
+     r_kino_raport | Cannot login
+     u_kino_jan    |
+
+  Ważne:
+  - Role są wspólne dla CAŁEGO serwera (wszystkich baz). Dwie osoby
+    nie mogą utworzyć roli o tej samej nazwie – stąd numer albumu
+    w nazwach na laboratorium.
+  - Do tworzenia ról potrzebny jest atrybut CREATEROLE (\du – „Create
+    role”). Od PostgreSQL 16 twórca roli dostaje do niej prawo
+    zarządzania (ADMIN: nadawanie, zmiana, usuwanie), ale bez prawa
+    przełączenia się na nią (SET) i bez dziedziczenia jej uprawnień
+    (INHERIT).
+  - Hasło zmienia się poleceniem ALTER ROLE nazwa PASSWORD 'nowe';
+
+
+8. UPRAWNIENIA – GRANT
+----------------------------------------------------------------------
+
+Żeby odczytać widok, rola potrzebuje DWÓCH uprawnień: USAGE do
+schematu (możliwość „wejścia” do niego) i SELECT do widoku.
+
+    GRANT USAGE  ON SCHEMA statystyki               TO r_kino_raport;
+    GRANT SELECT ON ALL TABLES IN SCHEMA statystyki TO r_kino_raport;
+
+    -- obiekty tworzone W PRZYSZŁOŚCI w tym schemacie
+    ALTER DEFAULT PRIVILEGES IN SCHEMA statystyki
+          GRANT SELECT ON TABLES TO r_kino_raport;
+
+  - ON ALL TABLES IN SCHEMA obejmuje tabele i widoki istniejące
+    w chwili wykonania polecenia – nie dotyczy obiektów utworzonych
+    później.
+  - ALTER DEFAULT PRIVILEGES ustala uprawnienia dla obiektów, które
+    TY utworzysz w tym schemacie później (słowo TABLES obejmuje też
+    widoki).
+  - Pojedynczy obiekt: GRANT SELECT ON statystyki.v_oblozenie TO ...;
+
+Najczęstsze uprawnienia:
+
+  Obiekt     Uprawnienie   Pozwala na
+  ---------  ------------  ------------------------------------------
+  schemat    USAGE         dostęp do obiektów w schemacie
+  schemat    CREATE        tworzenie obiektów w schemacie
+  tabela     SELECT        odczyt
+  widok      INSERT        dodawanie wierszy
+             UPDATE        zmianę wierszy
+             DELETE        usuwanie wierszy
+  baza       CONNECT       połączenie z bazą (domyślnie ma je każdy)
+
+Widok a uprawnienia do tabel: przy odczycie widoku dostęp do tabel
+źródłowych jest sprawdzany z uprawnieniami WŁAŚCICIELA widoku, a nie
+osoby odczytującej. Dlatego rola z SELECT na widoku zobaczy dane,
+choć do samych tabel nie ma żadnych praw. (Od PostgreSQL 15 można to
+zmienić opcją WITH (security_invoker = true) przy CREATE VIEW – wtedy
+sprawdzane są prawa osoby odczytującej.)
+
+
+9. SPRAWDZANIE UPRAWNIEŃ
+----------------------------------------------------------------------
+
+    \dp statystyki.*
+
+                                         Access privileges
+       Schema   |    Name     | Type |    Access privileges     | ...
+    ------------+-------------+------+--------------------------+----
+     statystyki | v_oblozenie | view | s123456=arwdDxtm/s123456+|
+                |             |      | r_kino_raport=r/s123456  |
+     statystyki | v_repertuar | view | s123456=arwdDxtm/s123456+|
+                |             |      | r_kino_raport=r/s123456  |
+
+    \dn+ statystyki
+
+        Name    |  Owner  |    Access privileges    |
+    ------------+---------+-------------------------+
+     statystyki | s123456 | s123456=UC/s123456     +|
+                |         | r_kino_raport=U/s123456 |
+
+    \ddp                               -- uprawnienia domyślne
+
+      Owner  |   Schema   | Type  |    Access privileges
+    ---------+------------+-------+-------------------------
+     s123456 | statystyki | table | r_kino_raport=r/s123456
+
+  Odczyt zapisu rola=uprawnienia/kto_nadał:
+    r SELECT · a INSERT · w UPDATE · d DELETE · D TRUNCATE
+    x REFERENCES · t TRIGGER · m MAINTAIN · U USAGE · C CREATE
+  „r_kino_raport=r/s123456” – rola ma SELECT, nadał je s123456.
+
+Funkcje kontrolne – działają dla dowolnej roli, także przez członkostwo
+w grupie:
+
+    SELECT has_schema_privilege('u_kino_jan', 'statystyki', 'USAGE') AS statystyki,
+           has_schema_privilege('u_kino_jan', 'kino',       'USAGE') AS kino,
+           has_table_privilege ('u_kino_jan', 'statystyki.v_oblozenie', 'SELECT') AS v_select,
+           has_table_privilege ('u_kino_jan', 'statystyki.v_oblozenie', 'DELETE') AS v_delete;
+
+     statystyki | kino | v_select | v_delete
+    ------------+------+----------+----------
+     t          | f    | t        | f
+
+
+10. TEST DOSTĘPU JAKO INNY UŻYTKOWNIK
+----------------------------------------------------------------------
+
+Sposób 1 – nowe połączenie (zalecany)
+
+    \c kino u_kino_jan                 -- psql zapyta o hasło
+    SELECT current_user;
+    ...
+    \c kino s123456                    -- powrót do właściciela
+
+  W pgAdmin: kliknij serwer prawym przyciskiem → Register → Server,
+  podaj ten sam adres i login u_kino_jan.
+
+Sposób 2 – SET ROLE
+
+    SET ROLE u_kino_jan;
+
+    ERROR:  permission denied to set role "u_kino_jan"
+
+  Twórca roli może nią zarządzać, ale nie może się na nią przełączyć
+  (rozdział 7). Może sobie nadać to prawo opcją SET – bez dziedziczenia
+  uprawnień:
+
+    GRANT u_kino_jan TO s123456 WITH SET TRUE, INHERIT FALSE;
+    SET ROLE u_kino_jan;
+    SELECT current_user, session_user;
+
+     current_user | session_user
+    --------------+--------------
+     u_kino_jan   | s123456
+
+    SELECT tytul, oblozenie_proc FROM statystyki.v_oblozenie ORDER BY id_seansu LIMIT 2;
+
+           tytul        | oblozenie_proc
+    --------------------+----------------
+     Cisza nad jeziorem |            1.4
+     Szalony weekend    |            2.5
+
+    SELECT * FROM kino.filmy;
+
+    ERROR:  permission denied for schema kino
+
+    RESET ROLE;                               -- powrót do siebie
+    REVOKE u_kino_jan FROM s123456;           -- sprzątanie
+
+Typowe komunikaty przy braku uprawnień:
+
+  permission denied for schema kino         brak USAGE do schematu
+  relation "filmy" does not exist           schemat na search_path,
+                                            ale bez USAGE – obiekty
+                                            są „niewidoczne”
+  permission denied for view v_oblozenie    brak SELECT do widoku
+  permission denied for table cechy_filmow brak INSERT/UPDATE/DELETE
+  must be owner of view v_oblozenie         DROP/ALTER cudzego widoku
+  permission denied for schema statystyki   brak CREATE w schemacie
+  (przy CREATE VIEW)
+
+
+11. ODBIERANIE UPRAWNIEŃ I USUWANIE RÓL
+----------------------------------------------------------------------
+
+Roli, która ma jakiekolwiek uprawnienia, nie można usunąć:
+
+    DROP ROLE r_kino_raport;
+
+    ERROR:  role "r_kino_raport" cannot be dropped because some objects depend on it
+    DETAIL:  privileges for schema statystyki
+    privileges for view statystyki.v_repertuar
+    ...
+    privileges for default privileges on new relations belonging to role s123456 in schema statystyki
+
+Najpierw trzeba odebrać uprawnienia (REVOKE – odwrotność GRANT):
+
+    REVOKE ALL   ON ALL TABLES IN SCHEMA statystyki FROM r_kino_raport;
+    REVOKE USAGE ON SCHEMA statystyki                FROM r_kino_raport;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA statystyki
+          REVOKE SELECT ON TABLES FROM r_kino_raport;
+    DROP ROLE u_kino_jan;
+    DROP ROLE r_kino_raport;
+
+  Prościej w skrypcie wielokrotnego użytku: najpierw
+  DROP SCHEMA ... CASCADE (znikają widoki i uprawnienia do nich),
+  potem DROP ROLE IF EXISTS. Polecenie DROP OWNED BY rola wymaga
+  członkostwa w tej roli, więc zwykły użytkownik z CREATEROLE zwykle
+  go nie wykona.
+
+
+12. TABELA ANALITYCZNA – OBIEKT W WIERSZU, CECHY W KOLUMNACH
+----------------------------------------------------------------------
+
+Do analiz statystycznych i grupowania (klasteryzacji) dane przygotowuje
+się tak, że każdy obiekt (np. film, produkt) to jeden wiersz, a każda
+cecha liczbowa to osobna kolumna. Wartości, które w bazie są w wierszach
+(dni, miasta), trzeba „obrócić” w kolumny.
+
+
+12.1. Agregat z warunkiem – FILTER
+
+Klauzula FILTER (WHERE ...) po funkcji agregującej sprawia, że funkcja
+bierze pod uwagę tylko wiersze spełniające warunek. W jednym zapytaniu
+można mieć wiele takich kolumn, każdą z innym warunkiem:
+
+    SELECT rodzaj,
+           count(*)                                      AS wszystkie,
+           count(*) FILTER (WHERE cena_zaplacona >= 20)  AS od_20_zl
+    FROM   kino.bilety
+    GROUP  BY rodzaj;
+
+      rodzaj  | wszystkie | od_20_zl
+    ----------+-----------+----------
+     normalny |         7 |        7
+     ulgowy   |         4 |        0
+
+
+12.2. Tabela cech wszystkich filmów
+
+    CREATE TABLE statystyki.cechy_filmow AS
+    WITH sprzedaz AS (                  -- bilety z datą seansu i miastem widza
+        SELECT s.id_filmu, s.data_seansu, b.id_biletu, w.id_widza, w.miasto
+        FROM   kino.bilety b
+        JOIN   kino.seanse s   ON s.id_seansu = b.id_seansu
+        JOIN   kino.widzowie w ON w.id_widza  = b.id_widza
+    )
+    SELECT f.id_filmu,
+           f.tytul,
+           COALESCE(g.nazwa, 'brak gatunku') AS gatunek,
+           count(s.id_biletu) FILTER (WHERE s.data_seansu = DATE '2026-12-05') AS bil_12_05,
+           count(s.id_biletu) FILTER (WHERE s.data_seansu = DATE '2026-12-06') AS bil_12_06,
+           count(s.id_biletu) FILTER (WHERE s.data_seansu = DATE '2026-12-07') AS bil_12_07,
+           count(s.id_biletu)                                                  AS bilety_razem,
+           count(DISTINCT s.id_widza) FILTER (WHERE s.miasto = 'Lublin')       AS w_lublin,
+           count(DISTINCT s.id_widza) FILTER (WHERE s.miasto = 'Puławy')       AS w_pulawy,
+           count(DISTINCT s.id_widza) FILTER (WHERE s.miasto = 'Świdnik')      AS w_swidnik
+    FROM   kino.filmy f
+    LEFT   JOIN kino.gatunki g ON g.id_gatunku = f.id_gatunku
+    LEFT   JOIN sprzedaz s     ON s.id_filmu   = f.id_filmu
+    GROUP  BY f.id_filmu, f.tytul, g.nazwa;
+
+    SELECT * FROM statystyki.cechy_filmow ORDER BY id_filmu;
+
+     id_filmu |         tytul          |   gatunek    | bil_12_05 | bil_12_06 | bil_12_07 | bilety_razem | w_lublin | w_pulawy | w_swidnik
+    ----------+------------------------+--------------+-----------+-----------+-----------+--------------+----------+----------+-----------
+            1 | Cisza nad jeziorem     | Dramat       |         3 |         0 |         1 |            4 |        3 |        0 |         0
+            2 | Szalony weekend        | Komedia      |         2 |         0 |         0 |            2 |        1 |        0 |         1
+            3 | Leśna drużyna          | Animacja     |         0 |         3 |         0 |            3 |        1 |        1 |         1
+            4 | Nocny kurier           | Thriller     |         0 |         2 |         0 |            2 |        2 |        0 |         0
+            5 | Miasto z papieru       | Dramat       |         0 |         0 |         0 |            0 |        0 |        0 |         0
+            6 | Festiwal krótkich form | brak gatunku |         0 |         0 |         0 |            0 |        0 |        0 |         0
+
+  Elementy:
+  - WITH nazwa AS (...) – podzapytanie nazwane (CTE): zbiera w jednym
+    miejscu wszystkie potrzebne dane źródłowe.
+  - FROM filmy ... LEFT JOIN sprzedaz – filmy bez sprzedaży też są
+    w tabeli (wiersze z zerami). Przy INNER JOIN by zniknęły.
+  - Jedna kolumna = jeden warunek FILTER. Kolumny dla wszystkich
+    wartości (wszystkich dni, wszystkich miast) zapisujesz jawnie –
+    także dla tych, w których nic się nie zdarzyło. Dzięki temu każda
+    tabela ma zawsze ten sam zestaw kolumn.
+  - count(DISTINCT ...) liczy różne osoby, a nie bilety.
+  - CREATE TABLE nazwa AS SELECT ... tworzy tabelę od razu z wyniku
+    zapytania (kolumny i typy pochodzą z zapytania). Klucz główny można
+    dodać później: ALTER TABLE nazwa ADD PRIMARY KEY (kolumna);
+  - Nazwy kolumn bez polskich znaków i spacji (w_pulawy, nie
+    „w Puławy”) – łatwiej ich używać w programach analitycznych.
+
+
+12.3. count a sum przy braku danych
+
+count(...) FILTER (...) zwraca 0, gdy żaden wiersz nie spełnia warunku.
+sum(...) FILTER (...) zwraca wtedy NULL – trzeba go zamienić na zero:
+
+    SELECT f.tytul,
+           sum(b.cena_zaplacona) FILTER (WHERE b.rodzaj = 'ulgowy')              AS bez_coalesce,
+           COALESCE(sum(b.cena_zaplacona) FILTER (WHERE b.rodzaj = 'ulgowy'), 0) AS z_coalesce
+    FROM   kino.filmy f
+    JOIN   kino.seanse s ON s.id_filmu  = f.id_filmu
+    JOIN   kino.bilety b ON b.id_seansu = s.id_seansu
+    GROUP  BY f.tytul
+    ORDER  BY 1;
+
+           tytul        | bez_coalesce | z_coalesce
+    --------------------+--------------+------------
+     Cisza nad jeziorem |        19.00 |      19.00
+     Leśna drużyna      |        28.00 |      28.00
+     Nocny kurier       |              |          0
+     Szalony weekend    |        17.00 |      17.00
+
+  W danych do analiz brak sprzedaży to 0, a nie wartość pusta.
+
+
+13. EKSPORT DO PLIKU CSV
+----------------------------------------------------------------------
+
+13.1. psql – \copy (zapis na Twoim komputerze)
+
+    \copy (SELECT * FROM statystyki.cechy_filmow ORDER BY id_filmu) TO 'cechy_filmow.csv' WITH (FORMAT csv, HEADER true, ENCODING 'UTF8')
+
+    COPY 6
+
+  UWAGA: całe polecenie \copy musi być w JEDNEJ linii. Plik powstaje
+  w bieżącym katalogu psql (sprawdź: \! cd w Windows, \! pwd w Linux;
+  zmień: \cd ścieżka) albo pod podaną pełną ścieżką, np.
+  'C:/Users/student/cechy_filmow.csv'.
+
+  Wynik (cechy_filmow.csv):
+
+    id_filmu,tytul,gatunek,bil_12_05,bil_12_06,bil_12_07,bilety_razem,w_lublin,w_pulawy,w_swidnik
+    1,Cisza nad jeziorem,Dramat,3,0,1,4,3,0,0
+    2,Szalony weekend,Komedia,2,0,0,2,1,0,1
+    3,Leśna drużyna,Animacja,0,3,0,3,1,1,1
+    4,Nocny kurier,Thriller,0,2,0,2,2,0,0
+    5,Miasto z papieru,Dramat,0,0,0,0,0,0,0
+    6,Festiwal krótkich form,brak gatunku,0,0,0,0,0,0,0
+
+  Tekst zawierający przecinek lub cudzysłów eksport otacza
+  cudzysłowami, a cudzysłów wewnątrz tekstu podwaja, np.
+  "Laptop 15,6"" i7" – to poprawny zapis CSV.
+
+  Opcje: HEADER true – nagłówek z nazwami kolumn; DELIMITER ';' – inny
+  separator (np. dla Excela w polskiej wersji); ENCODING 'UTF8' –
+  kodowanie pliku niezależnie od ustawień konsoli.
+
+
+13.2. COPY bez ukośnika – zapis na serwerze
+
+    COPY statystyki.cechy_filmow TO '/tmp/cechy.csv' WITH (FORMAT csv);
+
+    ERROR:  permission denied to COPY to a file
+    DETAIL:  Only roles with privileges of the "pg_write_server_files" role may COPY to a file.
+    HINT:  Anyone can COPY to stdout or from stdin. psql's \copy command also works for anyone.
+
+  COPY zapisuje plik na dysku SERWERA i wymaga specjalnych uprawnień.
+  Na laboratorium używaj \copy.
+
+
+13.3. pgAdmin
+
+  Sposób A: w Query Tool wykonaj zapytanie, a następnie kliknij
+  przycisk „Save results to file” (ikona pobierania nad wynikami) –
+  pgAdmin zapisze wynik jako CSV.
+  Sposób B: prawy przycisk na tabeli → Import/Export Data… →
+  Export, format csv, zakładka Options: Header włączony,
+  Encoding UTF8, Delimiter przecinek.
+
+  Sprawdź plik w edytorze tekstu: separator, nagłówek, polskie znaki.
+
+
+14. ŚCIĄGA
+----------------------------------------------------------------------
+
+  Ranking w grupach          rank() OVER (PARTITION BY g ORDER BY x DESC)
+  Bez luk / kolejne numery   dense_rank() / row_number()
+  Top N w grupie             SELECT ... FROM (... row_number() ... AS nr) t
+                             WHERE nr <= N
+  Udział w grupie            100.0 * x / sum(x) OVER (PARTITION BY g)
+  Średnia grupy w wierszu    avg(x) OVER (PARTITION BY g)
+  Suma narastająca           sum(x) OVER (ORDER BY data)
+  Narastająco w roku         sum(x) OVER (PARTITION BY rok ORDER BY miesiac)
+  Poprzedni / następny       lag(x) OVER (ORDER BY ...) / lead(x) ...
+  Grupy równoliczne          ntile(4) OVER (ORDER BY x DESC)
+  Ciąg miesięcy              generate_series(DATE '...', DATE '...',
+                             INTERVAL '1 month')
+  Schemat                    CREATE SCHEMA nazwa;
+  Widok                      CREATE VIEW s.v AS SELECT ...;
+  Zmiana / usunięcie widoku  CREATE OR REPLACE VIEW ... / DROP VIEW ...
+  Lista widoków, definicja   \dv s.*   |   \d+ s.v
+  Grupa (bez logowania)      CREATE ROLE grupa NOLOGIN;
+  Użytkownik                 CREATE ROLE uzytk LOGIN PASSWORD '...';
+  Przypisanie do grupy       GRANT grupa TO uzytk;
+  Dostęp do schematu         GRANT USAGE ON SCHEMA s TO grupa;
+  Odczyt widoków             GRANT SELECT ON ALL TABLES IN SCHEMA s TO grupa;
+  Przyszłe obiekty           ALTER DEFAULT PRIVILEGES IN SCHEMA s
+                             GRANT SELECT ON TABLES TO grupa;
+  Kontrola                   \du  \dn+  \dp  \ddp
+                             has_schema_privilege(), has_table_privilege()
+  Logowanie jako inny        \c baza uzytkownik
+  Odebranie uprawnień        REVOKE ... FROM grupa;
+  Usunięcie roli             DROP ROLE IF EXISTS nazwa;
+  Agregat z warunkiem        count(*) FILTER (WHERE kolumna = 'x')
+  Wartość z wiersza w kolumnę COALESCE(sum(x) FILTER (WHERE m = '2025-01'), 0) AS m_2025_01
+  Tabela z zapytania         CREATE TABLE s.t AS SELECT ...;
+  Eksport CSV (psql)         \copy (SELECT ...) TO 'plik.csv'
+                             WITH (FORMAT csv, HEADER true, ENCODING 'UTF8')
+
+
+DOKUMENTACJA (PostgreSQL 18)
+----------------------------------------------------------------------
+  Funkcje okna:          https://www.postgresql.org/docs/18/tutorial-window.html
+  Lista funkcji okna:    https://www.postgresql.org/docs/18/functions-window.html
+  CREATE VIEW:           https://www.postgresql.org/docs/18/sql-createview.html
+  Role:                  https://www.postgresql.org/docs/18/user-manag.html
+  GRANT:                 https://www.postgresql.org/docs/18/sql-grant.html
+  Uprawnienia (skróty):  https://www.postgresql.org/docs/18/ddl-priv.html
+  ALTER DEFAULT PRIV.:   https://www.postgresql.org/docs/18/sql-alterdefaultprivileges.html
+  generate_series:       https://www.postgresql.org/docs/18/functions-srf.html
+  FILTER w agregatach:   https://www.postgresql.org/docs/18/sql-expressions.html#SYNTAX-AGGREGATES
+  psql \copy:            https://www.postgresql.org/docs/18/app-psql.html

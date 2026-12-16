@@ -1,0 +1,283 @@
+﻿======================================================================
+LABORATORIUM 4 – Zaawansowane zapytania, widoki, role i uprawnienia
+Bazy danych · dr Mariusz Skrzypek · PostgreSQL 18
+======================================================================
+
+
+1. INFORMACJE OGÓLNE
+----------------------------------------------------------------------
+
+Na tym laboratorium pracujesz na danych sklepu internetowego (schemat
+sklep z laboratorium 3). Budujesz zapytania z funkcjami okna, tworzysz
+osobny schemat z widokami raportowymi, rolę i użytkownika z dostępem
+tylko do tych widoków, a na końcu przygotowujesz tabelę analityczną
+opisującą wszystkie produkty zestawem cech i eksportujesz ją do pliku
+CSV.
+
+  Przedmiot ........... Bazy danych – laboratorium
+  Środowisko .......... PostgreSQL 18, psql (zalecany) lub pgAdmin
+  Materiał pomocniczy . Przewodnik 4 – funkcje okna, widoki, role
+  Dane ................ schemat sklep (pliki z laboratorium 3)
+
+EFEKT PRACY – dwa pliki:
+
+  SQL_4_<numer_albumu>.sql     skrypt z poleceniami do zadań 1–23
+  analiza_<numer_albumu>.csv   wynik zadania 24 – tabela cech
+                               wszystkich produktów (oceniany
+                               jest wyłącznie plik CSV, nie sposób
+                               jego przygotowania)
+
+NAZWY OBIEKTÓW
+  Role i użytkownicy są wspólni dla całego serwera, a nie dla jednej
+  bazy. Żeby nie kolidować z innymi studentami, w nazwach używasz
+  swojego numeru albumu:
+
+    schemat na widoki ......... raporty
+    rola (grupa) .............. analityk_s<numer_albumu>
+    użytkownik ................ u_s<numer_albumu>
+
+  Hasło użytkownika wymyśl sam (nie numer albumu) i nie wpisuj go
+  do sprawozdania – w skrypcie zastąp je tekstem ***.
+
+ZASADY PRZYGOTOWANIA SKRYPTU
+  - Na początku: komentarz z imieniem, nazwiskiem i numerem albumu,
+    a pod nim:
+        SET client_encoding TO 'UTF8';
+        SET search_path TO sklep;
+  - Przed każdym poleceniem lub grupą poleceń: komentarz
+        -- Zadanie N
+  - Polecenia z części D wykonujesz jako nowy użytkownik. Umieść je
+    w skrypcie w osobnej sekcji, z komentarzem, kto je wykonuje,
+    a komunikaty błędów wklej jako komentarze.
+  - Skrypt ma dać się uruchomić ponownie: przed tworzeniem schematu
+    raporty i ról usuń je, jeśli istnieją (najpierw schemat, potem
+    role).
+
+
+2. PRZYGOTOWANIE
+----------------------------------------------------------------------
+
+Sprawdź, czy w Twojej bazie jest kompletny schemat sklep:
+
+  kategorie 12 · dostawcy 10 · produkty 116 · klienci 300
+  zamowienia 1000 · pozycje_zamowienia 2064
+
+Jeśli liczby się nie zgadzają, odtwórz dane skryptem z laboratorium 3
+(SQL_3_tworzenie_i_import.sql albo SQL_3_dane_INSERT.sql).
+
+Do utworzenia ról Twoje konto musi mieć uprawnienie CREATEROLE.
+Sprawdzisz to poleceniem \du – przy Twoim koncie powinno być
+„Create role”. Jeśli go nie ma, zgłoś to prowadzącemu.
+
+We wszystkich zadaniach, w których mowa o sprzedaży, pomijasz
+zamówienia o statusie anulowane. Wartość pozycji to
+ilosc * cena_jednostkowa.
+
+
+3. ZADANIA
+----------------------------------------------------------------------
+
+CZĘŚĆ A. FUNKCJE OKNA – PARTYCJONOWANIE WYNIKÓW
+
+Zadanie 1.  Dla każdej kategorii utwórz ranking produktów według ceny,
+            od najdroższego. Wynik: kategoria (nazwa), produkt, cena,
+            miejsce. Produkty o tej samej cenie mają to samo miejsce,
+            a następne miejsce jest pomijane (1, 2, 2, 4).
+
+Zadanie 2.  Wyświetl trzy najdroższe produkty w każdej kategorii.
+            Każda kategoria ma dokładnie 3 wiersze, nawet gdy ceny się
+            powtarzają. Zastanów się, dlaczego warunku na numer nie
+            można zapisać w tym samym zapytaniu, w którym go liczysz.
+
+Zadanie 3.  Dla każdej kategorii utwórz ranking produktów według liczby
+            sprzedanych sztuk. Wynik: kategoria, produkt, liczba
+            sprzedanych sztuk, miejsce – bez luk w numeracji miejsc
+            (1, 2, 2, 3).
+
+Zadanie 4.  Dla każdego sprzedanego produktu oblicz, jaki procent
+            wartości sprzedaży jego kategorii stanowi. Wynik:
+            kategoria, produkt, wartość sprzedaży, udział w procentach
+            (2 miejsca po przecinku). W każdej kategorii udziały
+            sumują się do 100.
+
+Zadanie 5.  Dla każdego produktu wyświetl jego cenę, średnią cenę
+            produktów w jego kategorii i różnicę między nimi – bez
+            sklejania wierszy w grupy.
+
+Zadanie 6.  Wyświetl wartość sprzedaży w każdym miesiącu (rok, miesiąc,
+            wartość) oraz sumę narastającą od początku danego roku.
+            W styczniu każdego roku suma narastająca zaczyna się
+            od nowa.
+
+Zadanie 7.  Wyświetl wartość sprzedaży w każdym miesiącu (w postaci
+            RRRR-MM), wartość z poprzedniego miesiąca i zmianę między
+            nimi.
+
+Zadanie 8.  Dla każdego klienta, który złożył zamówienie, wyświetl jego
+            pierwsze zamówienie: identyfikator i dane klienta, numer
+            i datę zamówienia. Gdy klient złożył kilka zamówień
+            pierwszego dnia, wybierz to o najniższym numerze.
+
+Zadanie 9.  Podziel klientów na 4 równe grupy według łącznej wartości
+            zakupów (grupa 1 – wydali najwięcej). Wynik: identyfikator,
+            imię, nazwisko, wartość zakupów, numer grupy.
+
+
+CZĘŚĆ B. SCHEMAT RAPORTY I WIDOKI
+
+Zadanie 10. Utwórz schemat raporty.
+
+Zadanie 11. Utwórz w schemacie raporty widok v_produkty: identyfikator
+            produktu, nazwa produktu, nazwa kategorii, nazwa dostawcy,
+            cena, stan magazynowy. Widok obejmuje wszystkie produkty –
+            produkt bez kategorii ma w kolumnie kategorii tekst
+            „bez kategorii”.
+
+Zadanie 12. Utwórz widok v_sprzedaz_miesieczna: miesiąc (RRRR-MM),
+            liczba zamówień, liczba sprzedanych sztuk, wartość sprzedaży.
+
+Zadanie 13. Utwórz widok v_ranking_produktow na podstawie zadania 3,
+            rozszerzony o wartość sprzedaży produktu.
+
+Zadanie 14. Utwórz widok v_klienci_wojewodztwa: województwo, liczba
+            klientów, liczba zamówień, wartość zakupów. Widok obejmuje
+            także klientów bez zamówień i nie zawiera żadnych danych
+            osobowych (imion, nazwisk, adresów e-mail, telefonów).
+            Zastanów się, dlaczego widok udostępniany analitykowi
+            nie powinien ich zawierać.
+
+Zadanie 15. Wyświetl listę widoków schematu raporty poleceniem psql
+            i pobierz dane z każdego widoku. Z widoku rankingu wybierz
+            tylko produkty z pierwszego miejsca.
+
+
+CZĘŚĆ C. ROLA, UŻYTKOWNIK I UPRAWNIENIA
+
+Zadanie 16. Utwórz rolę analityk_s<numer_albumu>, która nie może się
+            logować. Rola służy jako grupa uprawnień.
+
+Zadanie 17. Utwórz użytkownika u_s<numer_albumu> z prawem logowania
+            i hasłem, a następnie przypisz go do roli z zadania 16.
+
+Zadanie 18. Nadaj roli uprawnienia, które pozwolą przeglądać wszystkie
+            widoki schematu raporty – także te, które powstaną
+            w przyszłości – i nic więcej. Rola nie dostaje żadnych
+            uprawnień do schematu sklep. Uprawnienia nadajesz roli,
+            a nie bezpośrednio użytkownikowi.
+
+Zadanie 19. Sprawdź nadane uprawnienia: wyświetl role i użytkownika,
+            uprawnienia do schematu raporty i do jego widoków poleceniami
+            psql. Następnie jednym zapytaniem sprawdź funkcjami
+            has_schema_privilege i has_table_privilege, czy użytkownik
+            u_s<numer_albumu> ma: dostęp do schematu raporty, dostęp
+            do schematu sklep, prawo SELECT i prawo UPDATE dla widoku
+            v_produkty.
+
+
+CZĘŚĆ D. TEST DOSTĘPU – JAKO NOWY UŻYTKOWNIK
+
+Zaloguj się do swojej bazy jako użytkownik u_s<numer_albumu>
+(w psql: \c s<numer_albumu> u_s<numer_albumu>, potem hasło).
+Zadania 20–22 wykonujesz jako ten użytkownik.
+
+Zadanie 20. Sprawdź, jako kto jesteś zalogowany, i pobierz dane
+            z widoków: liczbę produktów z v_produkty, trzy ostatnie
+            miesiące z v_sprzedaz_miesieczna i dwa pierwsze miejsca
+            w każdej kategorii z v_ranking_produktow.
+
+Zadanie 21. Spróbuj pobrać dane bezpośrednio z tabeli produkty
+            w schemacie sklep – raz z nazwą schematu, raz po ustawieniu
+            ścieżki przeszukiwania na sklep. Zapisz oba komunikaty.
+            Zastanów się, dlaczego widok pokazuje dane z tabel, do
+            których użytkownik nie ma dostępu.
+
+Zadanie 22. Spróbuj usunąć widok v_produkty i utworzyć w schemacie
+            raporty własny widok. Zapisz oba komunikaty.
+
+Po zakończeniu wróć do połączenia jako właściciel bazy.
+
+
+CZĘŚĆ E. NOWY WIDOK PO NADANIU UPRAWNIEŃ
+
+Zadanie 23. Jako właściciel bazy utwórz widok v_dostawcy: nazwa
+            dostawcy, miasto, liczba produktów (także dostawcy bez
+            produktów). Nie nadawaj żadnych nowych uprawnień.
+            Sprawdź funkcją has_table_privilege, czy użytkownik
+            u_s<numer_albumu> może odczytać nowy widok. Zastanów się,
+            który element zadania 18 o tym decyduje.
+
+
+CZĘŚĆ F. TABELA ANALITYCZNA PRODUKTÓW I EKSPORT DO CSV
+
+Zadanie 24. Przygotuj tabelę analityczną raporty.analiza_produktow,
+            w której każdy produkt jest opisany zestawem cech
+            liczbowych, tak aby dane nadawały się do grupowania
+            (klasteryzacji) produktów. Wyeksportuj tabelę do pliku CSV.
+            Oceniany jest wyłącznie plik CSV.
+
+  WIERSZE
+    jeden wiersz = jeden produkt; wszystkie 116 produktów, także te,
+    które nigdy nie zostały sprzedane (same zera), posortowane według
+    id_produktu.
+
+  KOLUMNY – (43 kolumny):
+
+    id_produktu              identyfikator produktu
+    nazwa_produktu           nazwa produktu
+    kategoria                nazwa kategorii; produkt bez kategorii:
+                             tekst „bez kategorii”
+    sprz_2025_01             liczba sprzedanych sztuk w styczniu 2025
+    sprz_2025_02               … i tak dalej dla każdego miesiąca …
+    ...
+    sprz_2026_11             liczba sprzedanych sztuk w listopadzie 2026
+                             (razem 23 kolumny miesięczne)
+    sprzedaz_razem           łączna liczba sprzedanych sztuk
+    kl_dolnoslaskie          liczba różnych klientów z danego
+    kl_kujawsko_pomorskie    województwa, którzy kupili produkt
+    kl_lubelskie             (16 kolumn – wszystkie województwa,
+    kl_lubuskie              w tej kolejności, także te bez
+    kl_lodzkie               klientów)
+    kl_malopolskie
+    kl_mazowieckie
+    kl_opolskie
+    kl_podkarpackie
+    kl_podlaskie
+    kl_pomorskie
+    kl_slaskie
+    kl_swietokrzyskie
+    kl_warminsko_mazurskie
+    kl_wielkopolskie
+    kl_zachodniopomorskie
+
+  Wszystkie kolumny liczbowe zawierają liczby całkowite; brak sprzedaży
+  lub klientów to 0, a nie pusta wartość. Pomijasz zamówienia
+  anulowane. .
+
+  PLIK CSV
+    nazwa .............. analiza_<numer_albumu>.csv
+    kodowanie .......... UTF-8
+    separator .......... przecinek
+    pierwszy wiersz .... nagłówek z nazwami kolumn
+    liczba wierszy ..... 117 (nagłówek + 116 produktów)
+
+  Przykład początku pliku (wartości przykładowe, kolumny skrócone):
+
+    id_produktu,nazwa_produktu,kategoria,sprz_2025_01,sprz_2025_02,...,kl_zachodniopomorskie
+    1,"Laptop 14"" i5 16 GB/512 GB",Laptopy,0,2,...,1
+    2,"Laptop 15,6"" i7 16 GB/1 TB",Laptopy,0,0,...,0
+
+  Cudzysłowy wokół nazw zawierających przecinek lub cudzysłów dodaje
+  sam eksport w formacie CSV – nie usuwaj ich.
+
+
+4. ODDANIE PRACY
+----------------------------------------------------------------------
+
+Oddajesz dwa pliki:
+
+  SQL_4_<numer_albumu>.sql     zadania 1–23
+  analiza_<numer_albumu>.csv   zadanie 24
+
+Przed oddaniem sprawdź, czy plik CSV otwiera się w edytorze tekstu
+z poprawnymi polskimi znakami, ma nagłówek, 43 kolumny i 116 wierszy
+danych w kolejności id_produktu.
